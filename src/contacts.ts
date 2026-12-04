@@ -52,7 +52,7 @@ export function contactEditor(initial: ContactDraft[] = []): { node: HTMLElement
       }
     }
     for (const control of [name, mailing]) control.addEventListener('input', () => {
-      sequence++; clearTimeout(timer); timer = setTimeout(() => { void lookup() }, 350)
+      sequence++; matches.replaceChildren(); clearTimeout(timer); timer = setTimeout(() => { void lookup() }, 350)
     })
     const fields = el('div', 'contact-grid')
     fields.append(label('Name', name), label('Mailing address', mailing), label('Phone(s)', phones, 'Separate numbers with semicolons.'),
