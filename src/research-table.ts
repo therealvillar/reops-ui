@@ -68,7 +68,11 @@ export function researchTable(source: AreaSource, saved: string[] | undefined, s
       body.append(row)
     }
     table.append(head, body); scroller.replaceChildren(table)
-    if (focus) [...items.querySelectorAll<HTMLButtonElement>('button')].find(item => item.dataset.orderControl === focus)?.focus()
+    if (focus) {
+      const control = [...items.querySelectorAll<HTMLButtonElement>('button')].find(item => item.dataset.orderControl === focus)
+      const focusable = control?.disabled ? control.parentElement?.querySelector<HTMLButtonElement>('button:not(:disabled)') : control
+      focusable?.focus()
+    }
   }
   const saveButton = button('Save column order as default', async () => {
     saveButton.disabled = true
