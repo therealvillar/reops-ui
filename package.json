@@ -25,7 +25,7 @@
     "@cloudflare/workers-types": "^5.20261102.1",
     "@types/leaflet": "^1.9.22",
     "esbuild": "^0.28.2",
-    "miniflare": "^4.20250508.2",
+    "miniflare": "5.20261201.0-beta",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
@@ -33,10 +33,10 @@
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
-    "workerd@1.20260730.1": true,
     "esbuild@0.17.19": true,
     "sharp@0.35.2": true,
     "sharp@0.33.5": true,
-    "workerd@1.20250718.0": true
+    "workerd@1.20260730.1": true,
+    "workerd@1.20261201.1": true
   }
 }
