@@ -2,6 +2,8 @@ import type { AddressCandidate, AIRule, Bin, Detail, Property, PropertyArea, Rem
 import { propertyLabel } from '../shared/property'
 import { announce, api, button, dialog, el, errorMessage, input, label, select, submitForm } from './dom'
 import { attributeNamePattern, newPropertyAIRule, validateReminderInstant } from './utils'
+import { contactEditor } from './contacts'
+import type { PropertyPrefill } from './research-prefill'
 
 interface DetailContext {
   bins: () => Bin[]
@@ -70,11 +72,11 @@ function attributeEditor(attributes: Property['attributes']): { node: HTMLElemen
   } }
 }
 
-function propertyForm(property: Property | undefined, bins: Bin[], save: (body: Record<string, unknown>) => Promise<void>): HTMLFormElement {
+function propertyForm(property: Property | undefined, bins: Bin[], save: (body: Record<string, unknown>) => Promise<void>, prefill?: PropertyPrefill): HTMLFormElement {
   const form = el('form', 'stack')
   const creationKey = crypto.randomUUID()
-  const address = input('address', property?.enteredAddress)
-  address.maxLength = 500
+  const address = input('address', property?.enteredAddress ?? prefill?.enteredAddress)
+  address.maxLength = 1000
   address.autocomplete = 'off'
   address.setAttribute('role', 'combobox')
   address.setAttribute('aria-autocomplete', 'list')
@@ -85,8 +87,8 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
   address.setAttribute('aria-controls', candidates.id)
   const status = el('p', 'muted address-status', property?.verificationMessage ?? 'Enter a complete US street address, city, state, and ZIP. A single Census match is geocoded on save; select a result if there are multiple matches.')
   status.setAttribute('role', 'status')
-  let token: string | undefined
-  let selectedQuery: string | undefined
+  let token = prefill?.addressToken
+  let selectedQuery = prefill?.addressToken ? prefill.enteredAddress : undefined
   let sequence = 0
   let timer: ReturnType<typeof setTimeout>
   const choose = (candidate: AddressCandidate, query: string) => {
@@ -135,14 +137,20 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
   const bin = select('binId', bins.map(b => ({ value: b.id, label: b.name })), property?.binId ?? bins[0]?.id)
   bin.required = true
   const tags = input('tags', property?.tags.join(', '))
-  const attrs = attributeEditor(property?.attributes ?? {})
+  const attrs = attributeEditor(property?.attributes ?? prefill?.attributes ?? {})
+  const contacts = property ? undefined : contactEditor(prefill?.contacts)
+  const researchDetails = el('details', 'prefill-details')
+  researchDetails.append(el('summary', '', `Property details${prefill?.researched ? ' · prefilled from research' : ''}`), attrs.node)
   const draft = input('unlocatedDraft', '', 'checkbox')
   const duplicate = input('allowDuplicate', '', 'checkbox')
   form.append(label('Street address', address, 'Enter a complete US address. An unambiguous Census match locates the property on save.'), candidates, status,
     ...(!property ? [label('Create an unlocated draft if the address cannot be geocoded yet', draft),
       label('Create a separate record even if this address already exists in my accessible properties', duplicate)] : []),
-    label('Pipeline bin', bin), label('Tags', tags, 'Separate tags with commas.'), attrs.node)
+    label('Pipeline bin', bin), label('Tags', tags, 'Separate tags with commas.'), property ? attrs.node : researchDetails)
+  if (prefill?.researched) form.append(el('p', 'research-limits', 'Review the prefilled details and up to 20 public-source contacts before saving. Deed party lists may contain multiple names. Mortgage records do not establish a refinance or current loan balance. Source summaries are a bounded snapshot; full returned records remain in research.'))
+  if (contacts) form.append(contacts.node)
   submitForm(form, property ? 'Save property' : 'Create property', async () => {
+    if (prefill?.researched && address.value !== prefill.enteredAddress) throw new Error('These research details belong to the original address. Restore that address, or close this form and research the new property.')
     if (!address.value.trim() && !property && !draft.checked) throw new Error('Enter an address, or explicitly create an unlocated draft.')
     const body: Record<string, unknown> = {
       enteredAddress: address.value, binId: bin.value,
@@ -151,6 +159,7 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
     if (property) body.version = property.version
     else {
       body.idempotencyKey = creationKey
+      body.contacts = contacts!.value()
       if (draft.checked) body.unlocatedDraft = true
       if (duplicate.checked) body.allowDuplicate = true
     }
@@ -160,14 +169,14 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
   return form
 }
 
-export function createProperty(context: DetailContext, open: (id: string) => void): void {
-  const modal = dialog('A new place to start', 'Add a property to your pipeline. Every useful detail moves it forward.')
+export function createProperty(context: DetailContext, open: (id: string) => void, prefill?: PropertyPrefill): void {
+  const modal = dialog('Add property', prefill?.researched ? 'Review the subject details and contacts, then save them together.' : 'Enter an address and choose a pipeline bin.')
   if (!context.bins().length) {
     modal.body.append(el('p', '', 'Create your first pipeline bin before adding a property. Use “Manage bins” in the workspace toolbar.'))
     return
   }
-  const automation = el('section', 'progress-card stack')
-  automation.append(el('strong', '', 'Optional analysis for new properties'))
+  const automation = el('details', 'stack')
+  automation.append(el('summary', '', 'Optional AI analysis'))
   const automationStatus = el('p', 'muted', 'Loading your new-property opt-in…')
   automationStatus.setAttribute('role', 'status')
   const renderDefault = (rule: AIRule | null) => {
@@ -197,11 +206,11 @@ export function createProperty(context: DetailContext, open: (id: string) => voi
     announce('Property created.')
     modal.close()
     open(property.id)
-  }))
+  }, prefill))
 }
 
 export async function openProperty(id: string, context: DetailContext): Promise<void> {
-  const modal = dialog('Property dossier', 'One record. Every detail, decision, and next step.')
+  const modal = dialog('Property dossier', 'Property details, contacts and activity.')
   modal.node.classList.add('detail-dialog')
   const body = modal.body
   let detail: Detail
@@ -242,7 +251,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     if (p.normalizedAddress) verify.append(el('p', '', p.normalizedAddress))
     const progress = el('div', 'progress-card')
     const milestones = [Boolean(p.id), p.verificationStatus === 'verified', detail.notes.length > 0, detail.reminders.some(r => ['scheduled', 'delivered', 'completed'].includes(r.state))]
-    progress.append(el('strong', '', `${milestones.filter(Boolean).length}/4 thoughtful steps`), el('p', 'muted', 'A record started · address geocoded · insight noted · next step planned'))
+    progress.append(el('strong', '', `${milestones.filter(Boolean).length}/4 record steps complete`), el('p', 'muted', 'Record created · address geocoded · note added · reminder scheduled'))
     const bar = el('progress'); bar.max = 4; bar.value = milestones.filter(Boolean).length; bar.setAttribute('aria-label', 'Useful property completion')
     progress.append(bar)
     const edit = section('Property details', 'Your creator stamp stays with this record, wherever it goes.')
@@ -252,7 +261,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
       const updated = await api<Property>(`/properties/${encodeURIComponent(id)}`, 'PATCH', changes)
       context.saved(updated); announce('Property saved.'); await refresh()
     }))
-    const notes = section('Field notes', 'Leave a little context for your future self.')
+    const notes = section('Notes', 'Record property findings and follow-up details.')
     const noteForm = el('form', 'stack')
     const noteBody = el('textarea'); noteBody.name = 'note'; noteBody.required = true; noteBody.rows = 3; noteBody.maxLength = 10000
     noteForm.append(label('New note', noteBody))
@@ -303,7 +312,17 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     const collaboration = p.creatorId === context.userId()
       ? sharingSection(id, refresh)
       : section('Shared access', 'Access was granted to your stable user ID. Only the property owner can manage collaborators. Viewer accounts can read; editor accounts can save changes. The server checks every action.')
-    body.append(summary, verify, progress, edit, enrichmentSection(id, detail, refresh), areaSection(p), collaboration, notes, reminders, analysis, history)
+    const contacts = section('Contacts', 'Private to your account, including on shared properties.')
+    for (const contact of detail.contacts ?? []) {
+      const item = el('article', 'contact-match')
+      item.append(el('h3', '', contact.name || 'Unnamed contact'), el('p', 'muted', contact.relationship),
+        el('p', '', contact.mailingAddress || 'Mailing address not provided'),
+        el('p', '', contact.phones.join(' · ') || 'No phone recorded'), el('p', '', contact.emails.join(' · ') || 'No email recorded'),
+        el('p', '', contact.notes))
+      contacts.append(item)
+    }
+    if (!detail.contacts?.length) contacts.append(el('p', 'muted', 'No private contacts linked to this property.'))
+    body.append(summary, verify, progress, edit, contacts, enrichmentSection(id, detail, refresh), areaSection(p), collaboration, notes, reminders, analysis, history)
     if (active && !active.isConnected) body.querySelector<HTMLElement>('input,button')?.focus()
   }
   body.append(el('p', 'loading', 'Opening the dossier…'))

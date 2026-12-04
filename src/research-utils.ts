@@ -1,4 +1,35 @@
 import type { AreaSource } from '../shared/types'
+import type { PublicRecord, ResearchKind } from '../shared/research-data'
+
+export interface ResearchMapRecord { point: [number, number]; kind: ResearchKind; record: PublicRecord }
+export interface ResearchMapGroup { point: [number, number]; records: ResearchMapRecord[] }
+
+export function groupResearchRecords(records: ResearchMapRecord[], project: (point: [number, number]) => { x: number; y: number }): ResearchMapGroup[] {
+  let groups: { records: ResearchMapRecord[]; pixels: { x: number; y: number }[] }[] = []
+  for (const record of records) {
+    const pixel = project(record.point)
+    const touching = groups.filter(group => group.pixels.some(point => Math.hypot(point.x - pixel.x, point.y - pixel.y) < 40))
+    groups = [...groups.filter(group => !touching.includes(group)), {
+      records: [...touching.flatMap(group => group.records), record],
+      pixels: [...touching.flatMap(group => group.pixels), pixel],
+    }]
+  }
+  return groups.map(group => ({
+    point: [group.records.reduce((sum, record) => sum + record.point[0], 0) / group.records.length,
+      group.records.reduce((sum, record) => sum + record.point[1], 0) / group.records.length],
+    records: group.records,
+  }))
+}
+
+export function mapCardPosition(point: { x: number; y: number }, card: { width: number; height: number }, viewport: { width: number; height: number }) {
+  const margin = 12, offset = 24
+  const x = point.x + offset + card.width <= viewport.width - margin ? point.x + offset : point.x - offset - card.width
+  const y = point.y - card.height / 2
+  return {
+    left: Math.max(margin, Math.min(x, viewport.width - card.width - margin)),
+    top: Math.max(margin, Math.min(y, viewport.height - card.height - margin)),
+  }
+}
 
 export function activityCount(source: AreaSource): string {
   return source.status !== 'ok' ? 'Not available' : `${source.records.length}${source.limited ? '+' : ''}`

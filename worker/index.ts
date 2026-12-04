@@ -2,7 +2,8 @@ import type { AIRule, Bin, Detail, Layer, LayerFeature, Note, Property, Reminder
 import { propertyLabel } from '../shared/property'
 import { authenticate, protectOrigin } from './auth'
 import { addressSelection, backfillAddresses, geocodeAddress, savedAddress, searchAddress } from './address'
-import { propertyArea, recordArea } from './area'
+import { propertyArea, recordArea, subjectActivity } from './area'
+import { contactInsertStatements, findContactMatches, propertyContacts, validateContacts } from './contacts'
 import { enqueueManual, jobModel, processJobs, requireAI, scheduledWork, type JobRow } from './ai'
 import { enqueueRefresh, enrichmentSources, jobInsert, processEnrichmentJobs, propertyEnrichment, researchAssessment, scheduleEnrichment } from './enrichment'
 import { tileConfig } from './tile'
@@ -73,17 +74,18 @@ async function listLayers(env: Env, user: User): Promise<Layer[]> {
 }
 async function detail(env: Env, user: User, property: Property): Promise<Detail> {
   const id = property.id
-  const [notes, history, reminders, jobs, aiRule, enrichment] = await Promise.all([
+  const [notes, history, reminders, jobs, aiRule, enrichment, contacts] = await Promise.all([
     env.DB.prepare('SELECT id,body,actor_id AS actorId,actor_name AS actorName,actor_stamp AS actorStamp,created_at AS createdAt FROM notes WHERE property_id=? ORDER BY created_at,id').bind(id).all<Note>(),
     env.DB.prepare('SELECT id,actor_id AS actorId,actor_name AS actorName,actor_stamp AS actorStamp,action,created_at AS createdAt,before_data,after_data FROM property_history WHERE property_id=? ORDER BY created_at,id').bind(id).all<{ id: string; actorId: string; actorName: string; actorStamp: string; action: string; createdAt: string; before_data: string | null; after_data: string }>(),
     env.DB.prepare('SELECT * FROM reminders WHERE property_id=? ORDER BY due_at').bind(id).all<ReminderRow>(),
     env.DB.prepare('SELECT * FROM ai_jobs WHERE property_id=? ORDER BY created_at DESC').bind(id).all<JobRow>(),
     env.DB.prepare('SELECT rule_json FROM ai_rules WHERE property_id=?').bind(id).first<{ rule_json: string }>(),
     propertyEnrichment(env, property),
+    propertyContacts(env.DB, user.id, property.id),
   ])
   return { property, notes: notes.results, history: history.results.map(({ before_data, after_data, ...h }) => ({ ...h, before: before_data ? JSON.parse(before_data) : null, after: JSON.parse(after_data) })),
     reminders: reminders.results.map(reminderModel), aiJobs: jobs.results.map(jobModel), aiRule: aiRule ? JSON.parse(aiRule.rule_json) : null,
-    enrichmentSources: enrichmentSources(env), ...enrichment }
+    enrichmentSources: enrichmentSources(env), ...enrichment, contacts }
 }
 async function requestHash(value: Record<string, unknown>): Promise<string> {
   const { idempotencyKey: _, ...payload } = value
@@ -111,6 +113,11 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const method = request.method
   if (resource === 'me' && parts.length === 1 && method === 'GET') return response(user)
   if (resource === 'map' && id === 'config' && parts.length === 2 && method === 'GET') return response(tileConfig(env))
+  if (resource === 'contacts' && id === 'matches' && parts.length === 2 && method === 'POST') {
+    const b = await body(request); keys(b, ['name', 'mailingAddress'])
+    return response(await findContactMatches(env.DB, user.id, text(b.name, 'contact name', 200, true),
+      text(b.mailingAddress, 'mailing address', 1000, true)))
+  }
   if (resource === 'research' && parts.length === 1 && method === 'POST') {
     const b = await body(request); keys(b, ['enteredAddress', 'addressToken', 'county'])
     const enteredAddress = text(b.enteredAddress, 'enteredAddress', 1000)
@@ -119,8 +126,11 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     const county = text(b.county, 'county', 30)
     assert(['philadelphia', 'montgomery', 'bucks', 'delaware'].includes(county), 'Choose Philadelphia, Montgomery, Bucks, or Delaware County')
     const [area, assessment] = await Promise.all([propertyArea(location, county, env), researchAssessment(env, location)])
+    const parcel = assessment.data?.parcel_number
+    const subjectSources = assessment.status === 'ok' && typeof parcel === 'string' && /^[0-9A-Za-z-]{1,30}$/.test(parcel)
+      ? await subjectActivity(parcel) : []
     // Ad-hoc research has no property identity: do not enqueue ingestion or write property-linked history.
-    return response({ enteredAddress, location, area, assessment })
+    return response({ enteredAddress, location, area, assessment, subjectSources })
   }
   if (resource === 'bins' && !sub) {
     if (!id && method === 'GET') return response((await env.DB.prepare('SELECT id,name,color,position FROM bins WHERE owner_id=? ORDER BY position,id').bind(user.id).all<Bin>()).results)
@@ -146,7 +156,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (resource === 'properties') {
     if (!id && method === 'GET') return response((await env.DB.prepare('SELECT p.id,p.owner_id,p.version,p.data FROM properties p WHERE p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?) ORDER BY p.created_at DESC,p.id').bind(user.id, user.id).all<PropertyRow>()).results.map(propertyModel))
     if (!id && method === 'POST') {
-      const b = await body(request); keys(b, ['name', 'enteredAddress', 'binId', 'tags', 'attributes', 'addressToken', 'unlocatedDraft', 'allowDuplicate', 'idempotencyKey'])
+      const b = await body(request); keys(b, ['name', 'enteredAddress', 'binId', 'tags', 'attributes', 'addressToken', 'unlocatedDraft', 'allowDuplicate', 'idempotencyKey', 'contacts'])
       assert(b.unlocatedDraft === undefined || b.unlocatedDraft === true, 'unlocatedDraft must be true when provided')
       assert(b.allowDuplicate === undefined || b.allowDuplicate === true, 'allowDuplicate must be true when provided')
       const key = b.idempotencyKey === undefined ? null : text(b.idempotencyKey, 'idempotencyKey', 100)
@@ -176,6 +186,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         createdAt: now, updatedBy: user.id, updatedAt: now, version: 1 }
       const inserts = [env.DB.prepare('INSERT INTO properties(id,owner_id,bin_id,creator_id,created_at,updated_by,updated_at,version,data,create_key,create_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
         .bind(p.id, user.id, p.binId, user.id, now, user.id, now, 1, JSON.stringify(p), key, hash)]
+      inserts.push(...await contactInsertStatements(env.DB, user.id, p.id, validateContacts(b.contacts)))
       const job = jobInsert(env, p, user.id, `creation:${p.id}:philadelphia_opa`)
       if (job) inserts.push(job)
       try { await env.DB.batch(inserts) }

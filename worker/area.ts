@@ -1,5 +1,6 @@
 import type { AreaCounty, AreaSource, Property, PropertyArea } from '../shared/types'
 import { assert } from './validation'
+import { researchFields, type ResearchKind } from '../shared/research-data'
 
 const radiusMeters = 500
 const philadelphiaRadiusMeters = 402.336
@@ -7,18 +8,38 @@ const limit = 25
 const carto = 'https://phl.carto.com/api/v2/sql'
 // cartodb_id is the unique, non-null CARTO row id on every table below; it breaks distance ties
 // (e.g. a deed and its mortgages sharing one parcel point) so identical searches return identical samples.
-const philadelphiaSources: readonly { table: string; name: string; dateField: string; dateMeaning: string; filter?: string }[] = [
-  { table: 'opa_properties_public', name: 'Philadelphia property assessments', dateField: 'recording_date', dateMeaning: 'Most recent recording date (event-date proxy, not property creation)' },
-  { table: 'rtt_summary', name: 'Philadelphia realty transfers', dateField: 'recording_date', dateMeaning: 'Transfer recording date' },
+const philadelphiaSources: readonly { kind: ResearchKind; table: string; name: string; dateField: string; dateMeaning: string; filter?: string }[] = [
+  { kind: 'assessments', table: 'opa_properties_public', name: 'Philadelphia property assessments', dateField: 'recording_date', dateMeaning: 'Most recent recording date (event-date proxy, not property creation)' },
+  { kind: 'transfers', table: 'rtt_summary', name: 'Philadelphia realty transfers', dateField: 'recording_date', dateMeaning: 'Transfer recording date' },
   // Mortgages outnumber deeds and crowd them out of the mixed sample, so prices come from a deed-only sample.
-  { table: 'rtt_summary', name: 'Philadelphia recorded deeds', dateField: 'recording_date', dateMeaning: 'Deed recording date',
+  { kind: 'deeds', table: 'rtt_summary', name: 'Philadelphia recorded deeds', dateField: 'recording_date', dateMeaning: 'Deed recording date',
     filter: `document_type LIKE '%DEED%' AND total_consideration >= 1000` },
-  { table: 'permits', name: 'Philadelphia permits', dateField: 'permitissuedate', dateMeaning: 'Permit issue date' },
-  { table: 'violations', name: 'Philadelphia violations', dateField: 'casecreateddate', dateMeaning: 'Case creation date' },
-  { table: 'clean_seal', name: 'Philadelphia board-ups', dateField: 'casecreateddate', dateMeaning: 'Case creation date' },
-  { table: 'business_licenses', name: 'Philadelphia business licenses', dateField: 'initialissuedate', dateMeaning: 'Initial issue date' },
-  { table: 'demolitions', name: 'Philadelphia demolitions', dateField: 'start_date', dateMeaning: 'Demolition start date (event-date proxy)' },
+  { kind: 'mortgages', table: 'rtt_summary', name: 'Philadelphia mortgages', dateField: 'recording_date', dateMeaning: 'Mortgage document recording date', filter: "document_type LIKE '%MORTGAGE%'" },
+  { kind: 'permits', table: 'permits', name: 'Philadelphia permits', dateField: 'permitissuedate', dateMeaning: 'Permit issue date' },
+  { kind: 'violations', table: 'violations', name: 'Philadelphia violations', dateField: 'casecreateddate', dateMeaning: 'Case creation date' },
+  { kind: 'boardups', table: 'clean_seal', name: 'Philadelphia board-ups', dateField: 'casecreateddate', dateMeaning: 'Case creation date' },
+  { kind: 'licenses', table: 'business_licenses', name: 'Philadelphia business licenses', dateField: 'initialissuedate', dateMeaning: 'Initial issue date' },
+  { kind: 'demolitions', table: 'demolitions', name: 'Philadelphia demolitions', dateField: 'start_date', dateMeaning: 'Demolition start date (event-date proxy)' },
 ]
+
+function sourceColumns(kind: ResearchKind): string {
+  const extra = kind === 'licenses' ? ['ownercontact1name', 'ownercontact1mailingaddress', 'ownercontact1city', 'ownercontact1state', 'ownercontact1zippostalcode',
+    'ownercontact2name', 'ownercontact2mailingaddress', 'ownercontact2city', 'ownercontact2state', 'ownercontact2zippostalcode'] : []
+  return [...new Set(['cartodb_id', kind === 'assessments' ? 'parcel_number' : 'opa_account_num', ...Object.keys(researchFields[kind]), ...extra,
+    'ST_Y(ST_PointOnSurface(the_geom)) AS record_latitude', 'ST_X(ST_PointOnSurface(the_geom)) AS record_longitude'])].join(',')
+}
+
+export async function subjectActivity(parcel: string): Promise<AreaSource[]> {
+  assert(/^[0-9A-Za-z-]{1,30}$/.test(parcel), 'Invalid OPA account')
+  return Promise.all(philadelphiaSources.filter(source => source.kind !== 'assessments').map(async ({ table, kind, name, dateField, dateMeaning, filter }) => {
+    const query = new URL(carto)
+    const subjectFilter = kind === 'deeds' ? "document_type LIKE '%DEED%'" : filter
+    query.searchParams.set('q', `SELECT ${sourceColumns(kind)} FROM ${table} WHERE opa_account_num='${parcel}'${subjectFilter ? ` AND ${subjectFilter}` : ''} ORDER BY ${dateField} DESC NULLS LAST, cartodb_id DESC LIMIT ${limit}`)
+    const source = await loadSource(name, `https://cityofphiladelphia.github.io/carto-api-explorer/#${table}`, query)
+    return { ...source, kind, scope: 'subject' as const, dateField, dateMeaning,
+      message: source.status === 'ok' ? `${source.records.length} records joined by OPA account ${parcel}; latest ${limit} per feed, including older licenses. Verify the unit and document.` : source.message }
+  }))
+}
 
 export function twoYearsBefore(now: Date): string {
   const date = new Date(now)
@@ -128,10 +149,10 @@ export async function propertyArea(property: Pick<Property, 'verificationStatus'
   }))
   const queries: Promise<AreaSource>[] = []
   if (selected === 'philadelphia') {
-    for (const { table, name, dateField, dateMeaning, filter } of philadelphiaSources) {
+    for (const { table, kind, name, dateField, dateMeaning, filter } of philadelphiaSources) {
       const query = new URL(carto)
-      query.searchParams.set('q', `SELECT * FROM ${table} WHERE ${dateField} >= '${cutoff}' AND ${dateField} <= '${fetchedAt}'${filter ? ` AND ${filter}` : ''} AND ST_DWithin(the_geom::geography, ST_SetSRID(ST_MakePoint(${property.longitude}, ${property.latitude}), 4326)::geography, ${philadelphiaRadiusMeters}) ORDER BY ST_Distance(the_geom::geography, ST_SetSRID(ST_MakePoint(${property.longitude}, ${property.latitude}), 4326)::geography), cartodb_id LIMIT ${limit}`)
-      queries.push(loadSource(name, `https://cityofphiladelphia.github.io/carto-api-explorer/#${table}`, query).then(source => ({ ...source, dateField, dateMeaning })))
+      query.searchParams.set('q', `SELECT ${sourceColumns(kind)} FROM ${table} WHERE ${dateField} >= '${cutoff}' AND ${dateField} <= '${fetchedAt}'${filter ? ` AND ${filter}` : ''} AND ST_DWithin(the_geom::geography, ST_SetSRID(ST_MakePoint(${property.longitude}, ${property.latitude}), 4326)::geography, ${philadelphiaRadiusMeters}) ORDER BY ST_Distance(the_geom::geography, ST_SetSRID(ST_MakePoint(${property.longitude}, ${property.latitude}), 4326)::geography), cartodb_id LIMIT ${limit}`)
+      queries.push(loadSource(name, `https://cityofphiladelphia.github.io/carto-api-explorer/#${table}`, query).then(source => ({ ...source, kind, scope: 'nearby' as const, dateField, dateMeaning })))
     }
   } else {
     const source = countyGIS[selected]

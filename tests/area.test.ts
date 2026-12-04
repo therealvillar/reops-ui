@@ -1,6 +1,6 @@
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { propertyArea, twoYearsBefore } from '../worker/area'
+import { propertyArea, subjectActivity, twoYearsBefore } from '../worker/area'
 import type { Property } from '../shared/types'
 
 const originalFetch = globalThis.fetch
@@ -32,15 +32,18 @@ test('Philadelphia requests fixed spatial queries with bounded records and no tr
     return Response.json({ rows: Array.from({ length: 25 }, (_, id) => ({ id, address: '<script>untrusted text</script>', the_geom: 'omitted', nested: {} })) })
   }
   const area = await propertyArea(property, 'philadelphia')
-  assert.equal(requests.length, 8)
+  assert.equal(requests.length, 9)
   assert.equal(area.radiusMeters, 402.336)
   assert.equal(area.county, 'philadelphia')
   assert.ok(Number.isFinite(Date.parse(area.fetchedAt)))
   assert.equal(area.cutoff, twoYearsBefore(new Date(area.fetchedAt)))
-  const fields = ['recording_date', 'recording_date', 'recording_date', 'permitissuedate', 'casecreateddate', 'casecreateddate', 'initialissuedate', 'start_date']
+  const fields = ['recording_date', 'recording_date', 'recording_date', 'recording_date', 'permitissuedate', 'casecreateddate', 'casecreateddate', 'initialissuedate', 'start_date']
   assert.deepEqual(area.sources.filter(source => source.status === 'ok').map(source => source.dateField), fields)
   for (const [index, request] of requests.entries()) {
     const sql = request.searchParams.get('q')!
+    assert.doesNotMatch(sql, /SELECT \*/)
+    assert.match(sql, /ST_Y\(ST_PointOnSurface\(the_geom\)\) AS record_latitude/)
+    assert.match(sql, /ST_X\(ST_PointOnSurface\(the_geom\)\) AS record_longitude/)
     assert.ok(sql.includes(`${fields[index]} >= '${area.cutoff}' AND ${fields[index]} <= '${area.fetchedAt}'`))
   }
   for (const source of area.sources.filter(source => source.status === 'ok')) {
@@ -69,7 +72,7 @@ test('public source errors are isolated and empty results remain distinct', asyn
     return Response.json({ rows: [] })
   }
   const area = await propertyArea(property, 'philadelphia')
-  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 5)
+  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 6)
   assert.equal(area.sources.filter(source => source.status === 'ok').length, 3)
   assert.ok(area.sources.filter(source => source.status === 'ok').every(source => source.records.length === 0 && !source.limited))
 })
@@ -100,8 +103,8 @@ test('oversized public responses are cancelled and reported unavailable', async 
     cancel() { cancelled++ },
   }))
   const area = await propertyArea(property, 'philadelphia')
-  assert.equal(cancelled, 8)
-  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 8)
+  assert.equal(cancelled, 9)
+  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 9)
 })
 
 test('public-service redirects are rejected rather than followed', async () => {
@@ -110,7 +113,25 @@ test('public-service redirects are rejected rather than followed', async () => {
     return new Response(null, { status: 302, headers: { Location: 'https://unapproved.example/' } })
   }
   const area = await propertyArea(property, 'philadelphia')
-  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 8)
+  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 9)
+})
+
+test('subject history joins exact OPA account and includes old licenses and unpriced deeds', async () => {
+  const queries: string[] = []
+  globalThis.fetch = async input => {
+    const sql = new URL(String(input)).searchParams.get('q')!
+    queries.push(sql)
+    assert.match(sql, /WHERE opa_account_num='123456789'/)
+    assert.doesNotMatch(sql, /ST_DWithin|>=|SELECT \*/)
+    assert.match(sql, /ORDER BY \w+ DESC NULLS LAST, cartodb_id DESC LIMIT 25$/)
+    return Response.json({ rows: [{ opa_account_num: '123456789', licensestatus: 'ACTIVE', initialissuedate: '2000-01-01' }] })
+  }
+  const sources = await subjectActivity('123456789')
+  assert.equal(sources.length, 8)
+  assert.ok(sources.every(source => source.scope === 'subject' && source.status === 'ok'))
+  assert.match(queries.find(query => query.includes('FROM permits'))!, /approvedscopeofwork.*contractorname/)
+  assert.match(queries.find(query => query.includes('FROM business_licenses'))!, /ownercontact1name/)
+  await assert.rejects(subjectActivity("x' OR 1=1"), /Invalid OPA account/)
 })
 
 test('county reference sites are explicit links, never scraped or treated as matched records', async () => {

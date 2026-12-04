@@ -11,8 +11,11 @@ const columns = [
   'number_stories', 'zoning', 'assessment_date', 'market_value_date', 'sale_date', 'sale_price',
   'building_code_description',
 ] as const
+const researchColumns = [...columns, 'owner_1', 'owner_2', 'mailing_address_1', 'mailing_address_2',
+  'mailing_care_of', 'mailing_city_state', 'mailing_street', 'mailing_zip', 'frontage', 'depth',
+  'category_code_description'] as const
 type SourceValue = string | number | boolean | null
-type SourceRow = Partial<Record<typeof columns[number], SourceValue>>
+type SourceRow = Partial<Record<typeof researchColumns[number], SourceValue>>
 type JobRow = {
   id: string; property_id: string; owner_id: string; source_id: string; status: EnrichmentJob['status']
   attempts: number; last_error: string | null; created_at: string; completed_at: string | null
@@ -141,11 +144,12 @@ function literal(value: string): string {
   return `'${value.replaceAll("'", "''")}'`
 }
 
-async function sourceRows(property: ResearchLocation, existingParcel: string | null): Promise<SourceRow[]> {
+async function sourceRows(property: ResearchLocation, existingParcel: string | null, research = false): Promise<SourceRow[]> {
   const address = subject(property)!
+  const selectedColumns = research ? researchColumns : columns
   const query = existingParcel
-    ? `SELECT ${columns.join(',')} FROM opa_properties_public WHERE parcel_number=${literal(existingParcel)} LIMIT 3`
-    : `SELECT ${columns.join(',')} FROM opa_properties_public WHERE UPPER(TRIM(location))=${literal(address.street)} AND LEFT(zip_code,5)=${literal(address.zip)} LIMIT 3`
+    ? `SELECT ${selectedColumns.join(',')} FROM opa_properties_public WHERE parcel_number=${literal(existingParcel)} LIMIT 3`
+    : `SELECT ${selectedColumns.join(',')} FROM opa_properties_public WHERE UPPER(TRIM(location))=${literal(address.street)} AND LEFT(zip_code,5)=${literal(address.zip)} LIMIT 3`
   const url = new URL(cartoUrl)
   url.searchParams.set('q', query)
   const response = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: 'manual' })
@@ -173,7 +177,7 @@ async function sourceRows(property: ResearchLocation, existingParcel: string | n
     const row = value as Record<string, unknown>
     if (typeof row.parcel_number !== 'string' || typeof row.location !== 'string' || typeof row.zip_code !== 'string')
       throw new Error('OPA identifier or address fields are missing; review the live source schema')
-    for (const key of columns) {
+    for (const key of selectedColumns) {
       const field = row[key]
       if (field !== undefined && field !== null &&
           !(typeof field === 'string' && field.length <= 2000) &&
@@ -181,7 +185,7 @@ async function sourceRows(property: ResearchLocation, existingParcel: string | n
         throw new Error('Invalid OPA field type or size')
       }
     }
-    return Object.fromEntries(columns.filter(key => row[key] !== undefined).map(key => [key, row[key]])) as SourceRow
+    return Object.fromEntries(selectedColumns.filter(key => row[key] !== undefined).map(key => [key, row[key]])) as SourceRow
   })
 }
 
@@ -205,7 +209,7 @@ export async function researchAssessment(env: Env, location: ResearchLocation): 
   }
   if (!address) return { ...base, status: 'no_match', message: 'Exact OPA lookup covers geocoded Philadelphia street addresses with a ZIP only.' }
   try {
-    const rows = await sourceRows(location, null)
+    const rows = await sourceRows(location, null, true)
     if (!rows.length) return { ...base, status: 'no_match', message: 'No exact OPA address match. Nearby assessments are not a subject-property valuation.' }
     if (rows.length !== 1 || !matchRow(location, rows[0], null)) return {
       ...base, status: 'manual_review', message: 'OPA returned an ambiguous or mismatched address/unit. Verify the parcel directly; no subject statistics are shown.',
