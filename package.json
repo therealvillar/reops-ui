@@ -25,14 +25,18 @@
     "@cloudflare/workers-types": "^5.20261102.1",
     "@types/leaflet": "^1.9.22",
     "esbuild": "^0.28.2",
-    "miniflare": "^5.20261102.0-beta",
+    "miniflare": "^4.20250508.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
-    "wrangler": "^4.156.2"
+    "wrangler": "^4.170.0"
   },
   "allowScripts": {
-    "workerd@1.20261102.1": true,
-    "esbuild@0.28.2": true
+    "esbuild@0.28.2": true,
+    "workerd@1.20260730.1": true,
+    "esbuild@0.17.19": true,
+    "sharp@0.35.2": true,
+    "sharp@0.33.5": true,
+    "workerd@1.20250718.0": true
   }
 }
