@@ -12,6 +12,14 @@ A TypeScript property-record workspace deployed as a Cloudflare Worker with D1 p
 - **AI:** read-only analysis by default. Manual actions and opted-in automatic rules share only selected fields. Results are not executed as instructions and cannot modify records or invoke tools.
 - **Visual reference:** `therealvillar/newwest-calendar` returned 404 during inspection. The interface uses an independent accessible neutral design; screenshots or source files are needed to match that reference.
 
+## Research before adding a property
+
+The address search below the workspace title is separate from the portfolio filter. Enter a complete US address, select the nearby-data county, and choose a Census match if several are returned. The authenticated, JSON-only `POST /api/research` endpoint validates the signed candidate against the entered address and current user. Research places a distinct temporary marker and radius on the existing map; it creates no property, enrichment job, or property-linked area history. Address matches still use the existing shared Census cache. Results and offer assumptions live only in the current page session and clear when the query or county changes.
+
+Philadelphia nearby activity uses the existing 0.25-mile, rolling two-year queries with source-specific event dates. Counts are returned samples (maximum 25 per feed), not total neighborhood activity or verified comparable sales. Expand each source for records, date meanings and provenance; unavailable feeds are never displayed as zero. Montgomery uses the existing parcel feed; Bucks/Delaware permission gates remain unchanged. Exact subject statistics reuse the OPA allowlist and street/ZIP/unit validation only when `PHILADELPHIA_OPA_ENABLED=true`; disabled, ambiguous, unmatched and unavailable responses do not invent valuations.
+
+The offer worksheet subtracts user-entered repairs, other costs and target profit from an assumed resale value. It is not an appraisal, price prediction or investment recommendation. Verify title, occupancy, condition, source dates and actual comparable sales before making an offer. Existing Add Property, map overlays, table, board and saved filters remain separate.
+
 ## Local setup
 
 Requires Node 22.12+ (Node 24 recommended), npm, and a Cloudflare account for deployment.

@@ -1,6 +1,6 @@
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import type { Bin, Layer, LayerFeature, Property, SavedView, TileConfig } from '../shared/types'
+import type { Bin, Layer, LayerFeature, Property, PropertyResearch, SavedView, TileConfig } from '../shared/types'
 import { propertyLabel } from '../shared/property'
 import { button, el } from './dom'
 import { filterLayerFeatures, isMappable, propertyLayerVisible } from './utils'
@@ -13,6 +13,9 @@ export class PropertyMap {
   private references = L.layerGroup()
   private propertiesLayer = L.layerGroup()
   private selection = L.layerGroup()
+  private researchLayer = L.layerGroup()
+  private research: PropertyResearch | null = null
+  private researchRadius: L.Circle | undefined
   private points: Point[] = []
   private pointKey = ''
   private fitted = Boolean(sessionViewport)
@@ -40,6 +43,7 @@ export class PropertyMap {
     this.references.addTo(this.map)
     this.propertiesLayer.addTo(this.map)
     this.selection.addTo(this.map)
+    this.researchLayer.addTo(this.map)
     this.map.on('dragstart zoomstart', () => { this.fitted = true })
     this.map.on('zoomend', () => this.draw())
     this.resize = new ResizeObserver(() => this.map.invalidateSize({ pan: false }))
@@ -134,6 +138,27 @@ export class PropertyMap {
     this.selectedId = id
     this.draw(focusedInMap ? id : undefined)
     this.openDetail(id)
+  }
+
+  updateResearch(result: PropertyResearch | null): void {
+    if (result === this.research) return
+    this.research = result
+    this.researchLayer.clearLayers()
+    this.researchRadius = undefined
+    if (!result || result.location.latitude === null || result.location.longitude === null) return
+    const point: [number, number] = [result.location.latitude, result.location.longitude]
+    this.researchRadius = L.circle(point, { radius: result.area.radiusMeters, color: '#166b63', weight: 1, fillOpacity: 0.06 }).addTo(this.researchLayer)
+    const symbol = el('span', 'research-map-pin', '⌕')
+    const title = `Research only: ${result.location.normalizedAddress ?? result.enteredAddress}`
+    L.marker(point, { icon: L.divIcon({ html: symbol, className: 'safe-marker', iconSize: [42, 42], iconAnchor: [21, 21] }),
+      title, keyboard: true, zIndexOffset: 2000 })
+      .bindPopup(el('div', '', `${title}. Not saved to your pipeline.`))
+      .bindTooltip(el('span', '', title)).addTo(this.researchLayer)
+  }
+
+  focusResearch(): void {
+    if (!this.researchRadius) return
+    this.map.fitBounds(this.researchRadius.getBounds(), { padding: [36, 36], maxZoom: 16 })
   }
 
   destroy(): void {

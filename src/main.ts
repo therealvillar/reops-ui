@@ -3,6 +3,7 @@ import { propertyLabel } from '../shared/property'
 import { announce, api, ApiError, button, dialog, el, errorMessage, input, label, select, submitForm } from './dom'
 import { createProperty, openProperty } from './detail'
 import { PropertyMap } from './map'
+import { ResearchWorkspace } from './research'
 import { defaultView, displayValue, fieldLabels, fieldValue, filterLayerFeatures, filterProperties, isMappable, layerFilterExclusion, moveProperty, propertyBinChoices, propertyLayerVisible, restoreSavedView, verificationStatusLabel } from './utils'
 import './style.css'
 
@@ -39,6 +40,7 @@ let filterBin: HTMLSelectElement
 let mapLegend: HTMLElement
 let viewTabs: HTMLDivElement
 let welcome: HTMLElement
+let research: ResearchWorkspace
 
 function showError(error: unknown): void {
   notice.replaceChildren(el('span', '', errorMessage(error)), button('Dismiss', () => notice.replaceChildren(), 'text-button'))
@@ -171,7 +173,8 @@ function buildShell(): void {
   heading.append(el('p', 'eyebrow', 'GOOD PLACES. CLEARER POSSIBILITIES.'), el('h1', '', 'Your property workspace'), el('p', 'page-subtitle', 'Keep the big picture. Move the little things forward.'))
   const addButton = button('+ Add property', add, 'button primary')
   addButton.dataset.addProperty = ''
-  pageHeader.append(heading, addButton)
+  pageHeader.append(heading)
+  research = new ResearchWorkspace(addButton, renderContent, () => { mode = 'map'; renderContent(); map?.focusResearch() })
   welcome = el('section', 'welcome-card')
   metrics = el('section', 'metrics'); metrics.setAttribute('aria-label', 'Workspace overview')
   const workspace = el('section', 'workspace')
@@ -230,7 +233,7 @@ function buildShell(): void {
   }, 'text-button'))
   mapLegend = el('div', 'map-legend')
   workspace.append(toolbar, filters, results, mapLegend, content, status)
-  page.append(pageHeader, notice, welcome, metrics, workspace)
+  page.append(pageHeader, research.searchRow, notice, research.panel, welcome, metrics, workspace)
   const footer = el('footer', 'page-footer', 'Made for the work between the milestones.  ·  Your data, your next move.')
   main.append(topbar, page, footer)
   app.append(sidebar, main)
@@ -283,8 +286,9 @@ function renderContent(): void {
     renderLegend()
     if (!map) { content.replaceChildren(); content.className = 'view-content map-view'; map = new PropertyMap(content, id => { void open(id) }, tileConfig) }
     const pointCount = map.update(filtered, catalogBins(), layers, features, view)
+    map.updateResearch(research.result)
     content.querySelector('.map-empty')?.remove()
-    if (!pointCount) {
+    if (!pointCount && !research.result) {
       const empty = el('div', 'map-empty')
       const hasReferenceLocations = view.layers.some(id => id !== 'properties' && (features.get(id)?.length ?? 0) > 0)
       const hiddenProperties = !propertyLayerVisible(view) && filtered.some(isMappable)
@@ -555,6 +559,7 @@ function renderLegend(): void {
   }
   layersRow.append(button('+ Configure layer', manageLayers, 'text-button'))
   mapLegend.append(layersRow)
+  if (research.result) mapLegend.append(el('p', '', `Research only: ${research.result.location.normalizedAddress} · unsaved marker and ${(research.result.area.radiusMeters / 1609.344).toFixed(2)} mi radius. Independent of portfolio filters.`))
   if (view.filters.attribute || view.filters.binId || view.filters.tag) mapLegend.append(el('p', 'muted', 'Filters apply across the map. Reference layers without the active bin, tag, or attribute fields are hidden, never silently left unfiltered.'))
 }
 

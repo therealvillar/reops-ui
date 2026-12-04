@@ -111,7 +111,7 @@ function buffer(longitude: number, latitude: number) {
   return { rings: [[...ring, ring[0]]], spatialReference: { wkid: 4326 } }
 }
 
-export async function propertyArea(property: Property, county: string | null, options: AreaOptions = {}): Promise<PropertyArea> {
+export async function propertyArea(property: Pick<Property, 'verificationStatus' | 'latitude' | 'longitude'>, county: string | null, options: AreaOptions = {}): Promise<PropertyArea> {
   assert(county !== null && Object.hasOwn(references, county), 'Choose Philadelphia, Montgomery, Bucks, or Delaware County')
   assert(property.verificationStatus === 'verified' && typeof property.latitude === 'number' && Number.isFinite(property.latitude) && Math.abs(property.latitude) <= 90 &&
     typeof property.longitude === 'number' && Number.isFinite(property.longitude) && Math.abs(property.longitude) <= 180, 'Select a geocoded address before loading nearby data')

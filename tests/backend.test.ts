@@ -7,11 +7,11 @@ import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { enqueueManual, processJobs, scheduledWork } from '../worker/ai'
 import { addressSelection, searchAddress } from '../worker/address'
-import { jobInsert, processEnrichmentJobs, scheduleEnrichment } from '../worker/enrichment'
+import { jobInsert, processEnrichmentJobs, researchAssessment, scheduleEnrichment } from '../worker/enrichment'
 import { protectOrigin } from '../worker/auth'
 import worker from '../worker/index'
 import type { Env } from '../worker/index'
-import type { AddressCandidate, AIJob, Bin, Detail, Layer, Notification, Property, PropertyArea, Reminder, SavedView, User } from '../shared/types'
+import type { AddressCandidate, AIJob, Bin, Detail, Layer, Notification, Property, PropertyArea, PropertyResearch, Reminder, SavedView, User } from '../shared/types'
 
 let mf: Miniflare, db: D1Database, env: Env
 let runtimeDirectory: string | undefined
@@ -690,6 +690,54 @@ test('area lookup enforces property access and inputs and fetches public data in
   assert.notEqual(edited.data.latitude, located.latitude)
   const originalCenter = await db.prepare('SELECT latitude,longitude FROM area_searches WHERE id=?').bind(searchRow.id).first<{ latitude: number; longitude: number }>()
   assert.deepEqual(originalCenter, { latitude: located.latitude, longitude: located.longitude })
+})
+
+test('unsaved research validates identity, origin and address selection without property-linked writes', async () => {
+  const counts = async () => Promise.all(['properties', 'area_searches', 'property_enrichment_jobs', 'property_source_records'].map(table =>
+    db.prepare(`SELECT count(*) AS total FROM ${table}`).first('total')))
+  const before = await counts()
+  const match = (await api<{ candidates: AddressCandidate[] }>('addresses/search', 'POST', { query: 'Philadelphia exact' })).data.candidates[0]
+  const body = { enteredAddress: 'Philadelphia exact', county: 'philadelphia', addressToken: match.token }
+  const result = await api<PropertyResearch>('research', 'POST', body)
+  assert.equal(result.status, 200)
+  assert.equal(result.data.location.latitude, 40.04)
+  assert.equal(result.data.enteredAddress, 'Philadelphia exact')
+  assert.equal(result.data.assessment.status, 'disabled')
+  assert.equal(result.data.assessment.data, null)
+  assert.equal(result.data.area.radiusMeters, 402.336)
+  assert.equal((await api('research', 'POST', body, 'not-a-token')).status, 401)
+  assert.equal((await api('research', 'POST', body, 'bob')).status, 400)
+  assert.equal((await api('research', 'POST', body, 'alice', { Origin: 'https://evil.example' })).status, 403)
+  assert.equal((await api('research', 'POST', body, 'alice', { 'Content-Type': 'text/plain' })).status, 415)
+  assert.equal((await api('research', 'POST', { ...body, enteredAddress: 'Different address' })).status, 400)
+  assert.equal((await api('research', 'POST', { ...body, county: 'constructor' })).status, 400)
+  assert.equal((await api('research', 'POST', { ...body, addressToken: undefined })).status, 400)
+  assert.equal((await api('research', 'POST', { ...body, latitude: 1 })).status, 400)
+  assert.deepEqual(await counts(), before)
+})
+
+test('unsaved exact assessment reuses permission gates, allowlist and unambiguous unit matching', async () => {
+  const location = { normalizedAddress: '810 SUSQUEHANNA RD, PHILADELPHIA, PA, 19111-1342',
+    latitude: 40.04, longitude: -75.13, verificationStatus: 'verified' as const, verificationMessage: null }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (input, init) => upstream(new Request(input, init))
+  try {
+    const calls = opaCalls.length
+    assert.equal((await researchAssessment(env, location)).status, 'disabled')
+    assert.equal(opaCalls.length, calls)
+    const enabled = { ...env, PHILADELPHIA_OPA_ENABLED: 'true' }
+    opaMode = 'exact'
+    const exact = await researchAssessment(enabled, location)
+    assert.equal(exact.status, 'ok')
+    assert.equal(exact.data?.market_value, 236240)
+    assert.equal(exact.data?.owner_1, undefined)
+    for (const [mode, status] of [['none', 'no_match'], ['ambiguous', 'manual_review'], ['unit', 'manual_review'], ['invalid', 'unavailable']] as const) {
+      opaMode = mode
+      const result = await researchAssessment(enabled, location)
+      assert.equal(result.status, status)
+      assert.equal(result.data, null)
+    }
+  } finally { globalThis.fetch = originalFetch; opaMode = 'exact' }
 })
 
 test('safe owner-scoped layer configuration and saved preferences persist server-side', async () => {

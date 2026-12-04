@@ -100,6 +100,18 @@ export interface PropertyArea {
   cutoff: string | null
   sources: AreaSource[]
 }
+export type ResearchLocation = Pick<Property, 'normalizedAddress' | 'addressComponents' | 'verificationStatus' | 'verificationMessage' | 'latitude' | 'longitude'>
+export interface PropertyResearch {
+  enteredAddress: string
+  location: ResearchLocation
+  area: PropertyArea
+  assessment: {
+    status: 'ok' | 'disabled' | 'unavailable' | 'no_match' | 'manual_review'
+    message: string
+    url: string
+    data: Record<string, string | number | boolean | null> | null
+  }
+}
 export interface Layer {
   id: string; name: string; color: string; source: string
   latitudeField: string; longitudeField: string; labelField: string
