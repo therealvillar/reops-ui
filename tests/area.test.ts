@@ -28,16 +28,16 @@ test('Philadelphia requests fixed spatial queries with bounded records and no tr
     assert.match(sql, /-75.16, 39.95/)
     assert.match(sql, /402\.336\)/)
     assert.match(sql, /\w+ >= '.*Z' AND \w+ <= '.*Z'/)
-    assert.match(sql, /LIMIT 25$/)
+    assert.match(sql, /ORDER BY ST_Distance\(.*\), cartodb_id LIMIT 25$/)
     return Response.json({ rows: Array.from({ length: 25 }, (_, id) => ({ id, address: '<script>untrusted text</script>', the_geom: 'omitted', nested: {} })) })
   }
   const area = await propertyArea(property, 'philadelphia')
-  assert.equal(requests.length, 7)
+  assert.equal(requests.length, 8)
   assert.equal(area.radiusMeters, 402.336)
   assert.equal(area.county, 'philadelphia')
   assert.ok(Number.isFinite(Date.parse(area.fetchedAt)))
   assert.equal(area.cutoff, twoYearsBefore(new Date(area.fetchedAt)))
-  const fields = ['recording_date', 'recording_date', 'permitissuedate', 'casecreateddate', 'casecreateddate', 'initialissuedate', 'start_date']
+  const fields = ['recording_date', 'recording_date', 'recording_date', 'permitissuedate', 'casecreateddate', 'casecreateddate', 'initialissuedate', 'start_date']
   assert.deepEqual(area.sources.filter(source => source.status === 'ok').map(source => source.dateField), fields)
   for (const [index, request] of requests.entries()) {
     const sql = request.searchParams.get('q')!
@@ -69,9 +69,28 @@ test('public source errors are isolated and empty results remain distinct', asyn
     return Response.json({ rows: [] })
   }
   const area = await propertyArea(property, 'philadelphia')
-  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 4)
+  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 5)
   assert.equal(area.sources.filter(source => source.status === 'ok').length, 3)
   assert.ok(area.sources.filter(source => source.status === 'ok').every(source => source.records.length === 0 && !source.limited))
+})
+
+test('distance ties are broken by the unique CARTO row id so identical searches return identical samples', async () => {
+  // Simulate a server that returns tied rows in arbitrary order unless the query fixes the order.
+  const tied = [{ cartodb_id: 9, document_type: 'MORTGAGE' }, { cartodb_id: 3, document_type: 'DEED' }, { cartodb_id: 5, document_type: 'DEED' }]
+  let call = 0
+  globalThis.fetch = async input => {
+    const sql = new URL(String(input)).searchParams.get('q')!
+    const ordered = /ORDER BY ST_Distance\(.*\), cartodb_id LIMIT 25$/.test(sql)
+    const rows = ordered ? [...tied].sort((a, b) => a.cartodb_id - b.cartodb_id) : (call++ % 2 ? [...tied].reverse() : tied)
+    return Response.json({ rows: sql.includes("document_type LIKE '%DEED%'") ? rows.filter(row => row.document_type === 'DEED') : rows })
+  }
+  const ids = async () => (await propertyArea(property, 'philadelphia')).sources.filter(source => source.status === 'ok').map(source => source.records.map(row => row.cartodb_id))
+  const first = await ids()
+  assert.deepEqual(await ids(), first)
+  assert.deepEqual(first[1], [3, 5, 9])
+  const deeds = (await propertyArea(property, 'philadelphia')).sources.find(source => source.name === 'Philadelphia recorded deeds')!
+  assert.deepEqual(deeds.records.map(row => row.cartodb_id), [3, 5])
+  assert.equal(deeds.dateField, 'recording_date')
 })
 
 test('oversized public responses are cancelled and reported unavailable', async () => {
@@ -81,8 +100,8 @@ test('oversized public responses are cancelled and reported unavailable', async 
     cancel() { cancelled++ },
   }))
   const area = await propertyArea(property, 'philadelphia')
-  assert.equal(cancelled, 7)
-  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 7)
+  assert.equal(cancelled, 8)
+  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 8)
 })
 
 test('public-service redirects are rejected rather than followed', async () => {
@@ -91,7 +110,7 @@ test('public-service redirects are rejected rather than followed', async () => {
     return new Response(null, { status: 302, headers: { Location: 'https://unapproved.example/' } })
   }
   const area = await propertyArea(property, 'philadelphia')
-  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 7)
+  assert.equal(area.sources.filter(source => source.status === 'unavailable').length, 8)
 })
 
 test('county reference sites are explicit links, never scraped or treated as matched records', async () => {

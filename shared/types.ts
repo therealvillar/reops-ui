@@ -78,6 +78,7 @@ export interface SourceAttribute {
   key: string; value: string | number | null; sourceId: string; observedAt: string
 }
 export interface TileConfig { url: string; attribution: string; maxZoom: number }
+export interface TileUnavailable { unavailable: string }
 export interface AddressCandidate {
   token: string; label: string; latitude: number | null; longitude: number | null
   verified: boolean; message: string

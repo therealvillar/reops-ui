@@ -132,7 +132,7 @@ export class ResearchWorkspace {
     const automated = result.area.sources.filter(source => source.status !== 'reference')
     activity.append(el('h3', '', 'Nearby investment & repair signals'),
       el('p', 'muted', `${result.area.county.toUpperCase()} · ${(result.area.radiusMeters / 1609.344).toFixed(2)} mi radius · ${result.area.cutoff ? `${result.area.cutoff.slice(0, 10)} to ${result.area.fetchedAt.slice(0, 10)}` : 'No date window applied'}`),
-      el('p', 'research-limits', 'Counts and summaries describe returned records only, not area totals. Each feed is capped at 25, ordered by distance. Recorded transfer considerations are unverified and not comparable sales; assessments are not appraisals; permits do not prove completed work. Multiple records may describe one property.'))
+      el('p', 'research-limits', 'Counts and summaries describe returned records only, not area totals. Each feed is capped at 25, ordered by distance (ties by source record id, so repeat searches match). Recorded deeds are a separate sample of the nearest deeds with a recorded consideration of $1,000 or more; those considerations are unverified and not comparable sales. Assessments are not appraisals; permits do not prove completed work. Multiple records may describe one property.'))
     const counts = el('div', 'research-counts')
     for (const source of automated) {
       const item = el('article', `research-count ${source.status === 'unavailable' ? 'source-unavailable' : ''}`)

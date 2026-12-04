@@ -651,8 +651,8 @@ test('area lookup enforces property access and inputs and fetches public data in
   const area = await api<PropertyArea>(`properties/${located.id}/area?county=philadelphia`, 'POST')
   assert.equal(area.status, 200)
   assert.equal(area.data.county, 'philadelphia')
-  assert.equal(cartoCalls, beforeCalls + 7)
-  assert.equal(area.data.sources.filter(source => source.status === 'ok').length, 7)
+  assert.equal(cartoCalls, beforeCalls + 8)
+  assert.equal(area.data.sources.filter(source => source.status === 'ok').length, 8)
   assert.equal(area.data.sources.some(source => source.status === 'unavailable'), false)
   for (const source of area.data.sources.filter(source => source.status === 'ok')) {
     assert.deepEqual(source.records, [])
@@ -678,7 +678,7 @@ test('area lookup enforces property access and inputs and fetches public data in
     const saved = await db.prepare('SELECT id,user_id FROM area_searches WHERE property_id=? AND user_id=?').bind(located.id, bob.id).first<{ id: string; user_id: string }>()
     assert.ok(saved)
     const rows = await db.prepare('SELECT c.data FROM area_search_records r JOIN area_record_content c ON c.hash=r.content_hash WHERE r.search_id=?').bind(saved.id).all<{ data: string }>()
-    assert.equal(rows.results.length, 7)
+    assert.equal(rows.results.length, 8)
     assert.deepEqual(JSON.parse(rows.results[0].data), { id: 1, address: 'Example nearby' })
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM area_record_content').first<{ count: number }>())?.count, 1)
   } finally {
@@ -1159,12 +1159,14 @@ test('local development bypass is explicit and impossible on remote requests or 
   } finally { await local.dispose() }
 })
 
-test('licensed map configuration fails clearly when absent and exposes only a browser-scoped key at runtime', async () => {
+test('licensed map configuration reports an absent key without a failed request and exposes only a browser-scoped key at runtime', async () => {
   const local = { ...env, DEV_AUTH: 'true', MAPTILER_BROWSER_KEY: 'test-browser-key', MAP_TILE_ATTRIBUTION: '<source>' }
   const request = new Request('http://127.0.0.1/api/map/config')
   const missing = await worker.fetch(request, { ...local, MAPTILER_BROWSER_KEY: undefined }, {} as ExecutionContext)
-  assert.equal(missing.status, 503)
-  assert.match(JSON.stringify(await missing.json()), /licensed MapTiler browser key/)
+  assert.equal(missing.status, 200)
+  const absent = await missing.json() as Record<string, unknown>
+  assert.match(String(absent.unavailable), /licensed MapTiler browser key/)
+  assert.equal('url' in absent, false)
   const response = await worker.fetch(request, local, {} as ExecutionContext)
   assert.equal(response.status, 200)
   const config = await response.json() as { url: string; maxZoom: number; attribution: string }

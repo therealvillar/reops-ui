@@ -80,12 +80,18 @@ export function sourceInsights(source: AreaSource): Insight[] {
     case 'property assessments':
       return [...spread(amounts(rows, 'market_value'), 'assessed market value'), ...latest(rows, source.dateField)]
     case 'realty transfers': {
-      const deeds = rows.filter(row => text(row, 'document_type').toUpperCase().includes('DEED'))
-      const considerations = amounts(deeds, 'total_consideration', 1000)
+      const deeds = rows.filter(row => text(row, 'document_type').toUpperCase().includes('DEED')).length
       const financing = rows.filter(row => /MORTGAGE|SATISFACTION|FINANCING/.test(text(row, 'document_type').toUpperCase())).length
       return [
-        ...spread(considerations, 'recorded deed consideration').map(item => ({ ...item, note: `${item.note} · unverified, not comps; deeds under $1,000 excluded` })),
-        { label: 'Deeds vs financing', value: `${deeds.length} deeds · ${financing} mortgage/financing` },
+        { label: 'Document mix', value: `${deeds} deed${deeds === 1 ? '' : 's'} · ${financing} mortgage/financing · ${rows.length - deeds - financing} other`, note: 'Recording activity, not sales volume. Prices: see recorded deeds.' },
+        ...top(rows, 'document_type', 'Top document types', 2),
+        ...latest(rows, source.dateField),
+      ]
+    }
+    case 'recorded deeds': {
+      const considerations = amounts(rows, 'total_consideration', 1000)
+      return [
+        ...spread(considerations, 'recorded deed consideration').map(item => ({ ...item, note: `${item.note} · nearest priced deeds, unverified, not comps; under $1,000 excluded` })),
         ...latest(rows, source.dateField),
       ]
     }

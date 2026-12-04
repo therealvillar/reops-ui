@@ -23,17 +23,22 @@ test('missing and nonnumeric subject values are not treated as zero assessments'
   assert.equal(numericStat(236240), 236240)
 })
 
-test('transfer summaries use deed considerations only, exclude nominal deeds, and stay labeled unverified', () => {
-  const source: AreaSource = { name: 'Philadelphia realty transfers', url: 'https://phl.carto.com', status: 'ok', message: '', limited: true, dateField: 'recording_date', records: [
+test('transfer summaries describe the document mix; deed prices come only from the deed sample and stay labeled unverified', () => {
+  const transfers: AreaSource = { name: 'Philadelphia realty transfers', url: 'https://phl.carto.com', status: 'ok', message: '', limited: true, dateField: 'recording_date', records: [
     { document_type: 'DEED', total_consideration: 200000, recording_date: '2025-01-02T00:00:00Z' },
-    { document_type: 'DEED SHERIFF', total_consideration: 100000, recording_date: '2026-03-04T00:00:00Z' },
-    { document_type: 'DEED', total_consideration: 1, recording_date: '2025-06-01T00:00:00Z' },
     { document_type: 'MORTGAGE', total_consideration: 900000, recording_date: '2026-05-01T00:00:00Z' },
+    { document_type: 'POWER OF ATTORNEY', recording_date: '2025-03-01T00:00:00Z' },
   ] }
-  const insights = sourceInsights(source)
-  assert.deepEqual(insights[0], { label: 'Median recorded deed consideration', value: '$150,000', note: 'Range $100,000–$200,000 · 2 records · unverified, not comps; deeds under $1,000 excluded' })
-  assert.equal(insights.find(i => i.label === 'Deeds vs financing')?.value, '3 deeds · 1 mortgage/financing')
-  assert.equal(insights.find(i => i.label === 'Most recent')?.value, '2026-05-01')
+  const mix = sourceInsights(transfers)
+  assert.equal(mix[0].value, '1 deed · 1 mortgage/financing · 1 other')
+  assert.ok(!mix.some(i => i.label.startsWith('Median')))
+  assert.equal(mix.find(i => i.label === 'Most recent')?.value, '2026-05-01')
+  const deeds: AreaSource = { ...transfers, name: 'Philadelphia recorded deeds', records: [
+    { document_type: 'DEED', total_consideration: 200000, recording_date: '2025-01-02T00:00:00Z' },
+    { document_type: "SHERIFF'S DEED", total_consideration: 100000, recording_date: '2026-03-04T00:00:00Z' },
+    { document_type: 'DEED', total_consideration: 1, recording_date: '2025-06-01T00:00:00Z' },
+  ] }
+  assert.deepEqual(sourceInsights(deeds)[0], { label: 'Median recorded deed consideration', value: '$150,000', note: 'Range $100,000–$200,000 · 2 records · nearest priced deeds, unverified, not comps; under $1,000 excluded' })
 })
 
 test('violation and permit summaries split open from closed without counting missing statuses', () => {

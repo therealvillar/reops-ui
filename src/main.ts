@@ -1,4 +1,4 @@
-import type { Bin, Layer, LayerFeature, Notification, Property, SavedView, TileConfig, User } from '../shared/types'
+import type { Bin, Layer, LayerFeature, Notification, Property, SavedView, TileConfig, TileUnavailable, User } from '../shared/types'
 import { propertyLabel } from '../shared/property'
 import { announce, api, ApiError, button, dialog, el, errorMessage, input, label, select, submitForm } from './dom'
 import { createProperty, openProperty } from './detail'
@@ -120,7 +120,7 @@ async function initialize(): Promise<void> {
       const saved = await api<SavedView>('/view')
       view = restoreSavedView(saved)
     } catch (error) { savedError = error }
-    try { tileConfig = await api<TileConfig>('/map/config') }
+    try { const config = await api<TileConfig | TileUnavailable>('/map/config'); tileConfig = 'unavailable' in config ? config.unavailable : config }
     catch (error) { tileConfig = errorMessage(error) }
     buildShell()
     renderContent()
