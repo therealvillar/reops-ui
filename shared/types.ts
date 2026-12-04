@@ -78,6 +78,7 @@ export interface SourceAttribute {
   key: string; value: string | number | null; sourceId: string; observedAt: string
 }
 export interface TileConfig { url: string; attribution: string; maxZoom: number }
+export interface TileUnavailable { unavailable: string }
 export interface AddressCandidate {
   token: string; label: string; latitude: number | null; longitude: number | null
   verified: boolean; message: string
@@ -99,6 +100,19 @@ export interface PropertyArea {
   fetchedAt: string
   cutoff: string | null
   sources: AreaSource[]
+}
+export type ResearchLocation = Pick<Property, 'normalizedAddress' | 'addressComponents' | 'verificationStatus' | 'verificationMessage' | 'latitude' | 'longitude'>
+export interface PropertyResearch {
+  enteredAddress: string
+  location: ResearchLocation
+  area: PropertyArea
+  assessment: {
+    status: 'ok' | 'disabled' | 'unavailable' | 'no_match' | 'manual_review'
+    message: string
+    url: string
+    lookupUrl: string | null
+    data: Record<string, string | number | boolean | null> | null
+  }
 }
 export interface Layer {
   id: string; name: string; color: string; source: string

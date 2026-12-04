@@ -7,11 +7,11 @@ import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { enqueueManual, processJobs, scheduledWork } from '../worker/ai'
 import { addressSelection, searchAddress } from '../worker/address'
-import { jobInsert, processEnrichmentJobs, scheduleEnrichment } from '../worker/enrichment'
+import { jobInsert, processEnrichmentJobs, researchAssessment, scheduleEnrichment } from '../worker/enrichment'
 import { protectOrigin } from '../worker/auth'
 import worker from '../worker/index'
 import type { Env } from '../worker/index'
-import type { AddressCandidate, AIJob, Bin, Detail, Layer, Notification, Property, PropertyArea, Reminder, SavedView, User } from '../shared/types'
+import type { AddressCandidate, AIJob, Bin, Detail, Layer, Notification, Property, PropertyArea, PropertyResearch, Reminder, SavedView, User } from '../shared/types'
 
 let mf: Miniflare, db: D1Database, env: Env
 let runtimeDirectory: string | undefined
@@ -612,6 +612,44 @@ test('oversized Census response streams are cancelled and never cached', async (
   } finally { globalThis.fetch = originalFetch }
 })
 
+test('address signing requires a secret of at least 32 characters and reports a short one as unconfigured', async () => {
+  const minimum = 'x'.repeat(32)
+  const signed = await new SignJWT({ query: '123 Main', normalized: '123 Main St', verified: true, latitude: 40.1, longitude: -73.2 })
+    .setProtectedHeader({ alg: 'HS256' }).setSubject(user.id).setIssuer('reops-address').setAudience('property-selection')
+    .setIssuedAt().setExpirationTime('15m').sign(new TextEncoder().encode(minimum))
+  const beforeCalls = censusCalls.length
+  for (const secret of [undefined, '', minimum.slice(1)]) {
+    const configured = { ...env, ADDRESS_TOKEN_SECRET: secret }
+    await assert.rejects(searchAddress(configured, user, '123 Main'), { status: 503, message: /signing is not configured/ })
+    // A misconfigured key must surface as 503, not be disguised as an invalid selection.
+    await assert.rejects(addressSelection(configured, user, '123 Main', signed), { status: 503, message: /signing is not configured/ })
+  }
+  assert.equal(censusCalls.length, beforeCalls)
+  const selected = await addressSelection({ ...env, ADDRESS_TOKEN_SECRET: minimum }, user, '123 Main', signed)
+  assert.equal(selected.verificationStatus, 'verified')
+
+  // Route level: research has no unsigned path (single matches still carry a signed candidate), while saving
+  // a unique address geocodes server-side without signing.
+  const local = { ...env, DEV_AUTH: 'true', APP_ORIGIN: 'http://127.0.0.1:5173', ADDRESS_TOKEN_SECRET: minimum.slice(1) }
+  const post = (path: string, body: unknown) => worker.fetch(new Request(`http://127.0.0.1/api/${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:5173' }, body: JSON.stringify(body),
+  }), local, {} as ExecutionContext)
+  const search = await post('addresses/search', { query: 'Single match' })
+  assert.equal(search.status, 503); assert.match(JSON.stringify(await search.json()), /signing is not configured/)
+  const research = await post('research', { enteredAddress: '123 Main', county: 'philadelphia', addressToken: signed })
+  assert.equal(research.status, 503); assert.match(JSON.stringify(await research.json()), /signing is not configured/)
+  const unsigned = await post('research', { enteredAddress: '123 Main', county: 'philadelphia' })
+  assert.equal(unsigned.status, 400); assert.match(JSON.stringify(await unsigned.json()), /Search and select a geocoded address/)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => upstream(new Request(input, init))) as typeof fetch
+  try {
+    const bins = await (await worker.fetch(new Request('http://127.0.0.1/api/bins'), local, {} as ExecutionContext)).json() as Bin[]
+    const saved = await post('properties', { name: 'Unique without signing', enteredAddress: 'Single match', binId: bins[0].id, allowDuplicate: true })
+    assert.equal(saved.status, 201)
+    assert.equal((await saved.json() as Property).verificationStatus, 'verified')
+  } finally { globalThis.fetch = originalFetch }
+})
+
 test('address selection rejects invalid coordinates and wrong token claims even when signed', async () => {
   const key = new TextEncoder().encode(signingSecret)
   const base = { query: '123 Main', normalized: '123 Main St', verified: true, latitude: 40.1, longitude: -73.2 }
@@ -651,8 +689,8 @@ test('area lookup enforces property access and inputs and fetches public data in
   const area = await api<PropertyArea>(`properties/${located.id}/area?county=philadelphia`, 'POST')
   assert.equal(area.status, 200)
   assert.equal(area.data.county, 'philadelphia')
-  assert.equal(cartoCalls, beforeCalls + 7)
-  assert.equal(area.data.sources.filter(source => source.status === 'ok').length, 7)
+  assert.equal(cartoCalls, beforeCalls + 8)
+  assert.equal(area.data.sources.filter(source => source.status === 'ok').length, 8)
   assert.equal(area.data.sources.some(source => source.status === 'unavailable'), false)
   for (const source of area.data.sources.filter(source => source.status === 'ok')) {
     assert.deepEqual(source.records, [])
@@ -678,7 +716,7 @@ test('area lookup enforces property access and inputs and fetches public data in
     const saved = await db.prepare('SELECT id,user_id FROM area_searches WHERE property_id=? AND user_id=?').bind(located.id, bob.id).first<{ id: string; user_id: string }>()
     assert.ok(saved)
     const rows = await db.prepare('SELECT c.data FROM area_search_records r JOIN area_record_content c ON c.hash=r.content_hash WHERE r.search_id=?').bind(saved.id).all<{ data: string }>()
-    assert.equal(rows.results.length, 7)
+    assert.equal(rows.results.length, 8)
     assert.deepEqual(JSON.parse(rows.results[0].data), { id: 1, address: 'Example nearby' })
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM area_record_content').first<{ count: number }>())?.count, 1)
   } finally {
@@ -690,6 +728,59 @@ test('area lookup enforces property access and inputs and fetches public data in
   assert.notEqual(edited.data.latitude, located.latitude)
   const originalCenter = await db.prepare('SELECT latitude,longitude FROM area_searches WHERE id=?').bind(searchRow.id).first<{ latitude: number; longitude: number }>()
   assert.deepEqual(originalCenter, { latitude: located.latitude, longitude: located.longitude })
+})
+
+test('unsaved research validates identity, origin and address selection without property-linked writes', async () => {
+  const counts = async () => Promise.all(['properties', 'area_searches', 'property_enrichment_jobs', 'property_source_records'].map(table =>
+    db.prepare(`SELECT count(*) AS total FROM ${table}`).first('total')))
+  const before = await counts()
+  const match = (await api<{ candidates: AddressCandidate[] }>('addresses/search', 'POST', { query: 'Philadelphia exact' })).data.candidates[0]
+  const body = { enteredAddress: 'Philadelphia exact', county: 'philadelphia', addressToken: match.token }
+  const result = await api<PropertyResearch>('research', 'POST', body)
+  assert.equal(result.status, 200)
+  assert.equal(result.data.location.latitude, 40.04)
+  assert.equal(result.data.enteredAddress, 'Philadelphia exact')
+  assert.equal(result.data.assessment.status, 'disabled')
+  assert.equal(result.data.assessment.data, null)
+  assert.equal(result.data.area.radiusMeters, 402.336)
+  assert.equal((await api('research', 'POST', body, 'not-a-token')).status, 401)
+  assert.equal((await api('research', 'POST', body, 'bob')).status, 400)
+  assert.equal((await api('research', 'POST', body, 'alice', { Origin: 'https://evil.example' })).status, 403)
+  assert.equal((await api('research', 'POST', body, 'alice', { 'Content-Type': 'text/plain' })).status, 415)
+  assert.equal((await api('research', 'POST', { ...body, enteredAddress: 'Different address' })).status, 400)
+  assert.equal((await api('research', 'POST', { ...body, county: 'constructor' })).status, 400)
+  assert.equal((await api('research', 'POST', { ...body, addressToken: undefined })).status, 400)
+  assert.equal((await api('research', 'POST', { ...body, latitude: 1 })).status, 400)
+  assert.deepEqual(await counts(), before)
+})
+
+test('unsaved exact assessment reuses permission gates, allowlist and unambiguous unit matching', async () => {
+  const location = { normalizedAddress: '810 SUSQUEHANNA RD, PHILADELPHIA, PA, 19111-1342',
+    latitude: 40.04, longitude: -75.13, verificationStatus: 'verified' as const, verificationMessage: null }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (input, init) => upstream(new Request(input, init))
+  try {
+    const calls = opaCalls.length
+    const disabled = await researchAssessment(env, location)
+    assert.equal(disabled.status, 'disabled')
+    assert.equal(disabled.lookupUrl, 'https://property.phila.gov/?address=810+SUSQUEHANNA+RD%2C+PHILADELPHIA%2C+PA%2C+19111-1342')
+    assert.equal(disabled.url, 'https://opendataphilly.org/datasets/philadelphia-properties-and-assessment-history/')
+    assert.equal(opaCalls.length, calls)
+    const enabled = { ...env, PHILADELPHIA_OPA_ENABLED: 'true' }
+    opaMode = 'exact'
+    const exact = await researchAssessment(enabled, location)
+    assert.equal(exact.status, 'ok')
+    assert.equal(exact.lookupUrl, disabled.lookupUrl)
+    assert.equal(exact.url, disabled.url)
+    assert.equal(exact.data?.market_value, 236240)
+    assert.equal(exact.data?.owner_1, undefined)
+    for (const [mode, status] of [['none', 'no_match'], ['ambiguous', 'manual_review'], ['unit', 'manual_review'], ['invalid', 'unavailable']] as const) {
+      opaMode = mode
+      const result = await researchAssessment(enabled, location)
+      assert.equal(result.status, status)
+      assert.equal(result.data, null)
+    }
+  } finally { globalThis.fetch = originalFetch; opaMode = 'exact' }
 })
 
 test('safe owner-scoped layer configuration and saved preferences persist server-side', async () => {
@@ -1111,12 +1202,14 @@ test('local development bypass is explicit and impossible on remote requests or 
   } finally { await local.dispose() }
 })
 
-test('licensed map configuration fails clearly when absent and exposes only a browser-scoped key at runtime', async () => {
+test('licensed map configuration reports an absent key without a failed request and exposes only a browser-scoped key at runtime', async () => {
   const local = { ...env, DEV_AUTH: 'true', MAPTILER_BROWSER_KEY: 'test-browser-key', MAP_TILE_ATTRIBUTION: '<source>' }
   const request = new Request('http://127.0.0.1/api/map/config')
   const missing = await worker.fetch(request, { ...local, MAPTILER_BROWSER_KEY: undefined }, {} as ExecutionContext)
-  assert.equal(missing.status, 503)
-  assert.match(JSON.stringify(await missing.json()), /licensed MapTiler browser key/)
+  assert.equal(missing.status, 200)
+  const absent = await missing.json() as Record<string, unknown>
+  assert.match(String(absent.unavailable), /licensed MapTiler browser key/)
+  assert.equal('url' in absent, false)
   const response = await worker.fetch(request, local, {} as ExecutionContext)
   assert.equal(response.status, 200)
   const config = await response.json() as { url: string; maxZoom: number; attribution: string }

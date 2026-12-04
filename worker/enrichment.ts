@@ -1,4 +1,4 @@
-import type { EnrichmentJob, EnrichmentSource, Property, SourceAttribute, SourceRecord } from '../shared/types'
+import type { EnrichmentJob, EnrichmentSource, Property, PropertyResearch, ResearchLocation, SourceAttribute, SourceRecord } from '../shared/types'
 import type { Env } from './index'
 import { assert, HttpError } from './validation'
 
@@ -63,7 +63,7 @@ export function enrichmentSources(env: Env): EnrichmentSource[] {
   ]
 }
 
-function subject(property: Property): { street: string; zip: string } | null {
+function subject(property: ResearchLocation): { street: string; zip: string } | null {
   if (property.verificationStatus !== 'verified' || property.latitude === null || property.longitude === null ||
       !Number.isFinite(property.latitude) || !Number.isFinite(property.longitude) ||
       Math.abs(property.latitude) > 90 || Math.abs(property.longitude) > 180) return null
@@ -141,7 +141,7 @@ function literal(value: string): string {
   return `'${value.replaceAll("'", "''")}'`
 }
 
-async function sourceRows(property: Property, existingParcel: string | null): Promise<SourceRow[]> {
+async function sourceRows(property: ResearchLocation, existingParcel: string | null): Promise<SourceRow[]> {
   const address = subject(property)!
   const query = existingParcel
     ? `SELECT ${columns.join(',')} FROM opa_properties_public WHERE parcel_number=${literal(existingParcel)} LIMIT 3`
@@ -185,7 +185,7 @@ async function sourceRows(property: Property, existingParcel: string | null): Pr
   })
 }
 
-function matchRow(property: Property, row: SourceRow, parcel: string | null): boolean {
+function matchRow(property: ResearchLocation, row: SourceRow, parcel: string | null): boolean {
   const address = subject(property)!
   const sourceStreet = row.location?.toString().trim().toUpperCase().replace(/\s+/g, ' ')
   const zip = row.zip_code?.toString().slice(0, 5)
@@ -193,6 +193,28 @@ function matchRow(property: Property, row: SourceRow, parcel: string | null): bo
   return sourceStreet === address.street && zip === address.zip &&
     (!unit || new RegExp(`(?:\\bUNIT\\s*|\\bAPT\\s*|#)${unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(address.street)) &&
     (!parcel || row.parcel_number === parcel)
+}
+
+export async function researchAssessment(env: Env, location: ResearchLocation): Promise<PropertyResearch['assessment']> {
+  const address = subject(location)
+  const lookup = address ? new URL('https://property.phila.gov/') : null
+  if (lookup) lookup.searchParams.set('address', location.normalizedAddress!.trim())
+  const base = { url: catalogUrl, lookupUrl: lookup?.toString() ?? null, data: null }
+  if (env.PHILADELPHIA_OPA_ENABLED !== 'true') return {
+    ...base, status: 'disabled', message: 'Exact OPA lookup is disabled pending operator approval of dataset terms and schema. No subject valuation is available.',
+  }
+  if (!address) return { ...base, status: 'no_match', message: 'Exact OPA lookup covers geocoded Philadelphia street addresses with a ZIP only.' }
+  try {
+    const rows = await sourceRows(location, null)
+    if (!rows.length) return { ...base, status: 'no_match', message: 'No exact OPA address match. Nearby assessments are not a subject-property valuation.' }
+    if (rows.length !== 1 || !matchRow(location, rows[0], null)) return {
+      ...base, status: 'manual_review', message: 'OPA returned an ambiguous or mismatched address/unit. Verify the parcel directly; no subject statistics are shown.',
+    }
+    return { ...base, status: 'ok', data: rows[0],
+      message: 'Exact street and ZIP match from Philadelphia OPA. Verify the parcel and unit. Assessment is not an appraisal or recommended offer.' }
+  } catch {
+    return { ...base, status: 'unavailable', message: 'OPA is unavailable or returned an unsupported schema. Check the source directly or search again later.' }
+  }
 }
 
 function normalizedAttributes(row: SourceRow): Record<string, string | number> {

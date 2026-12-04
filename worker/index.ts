@@ -4,7 +4,7 @@ import { authenticate, protectOrigin } from './auth'
 import { addressSelection, backfillAddresses, geocodeAddress, savedAddress, searchAddress } from './address'
 import { propertyArea, recordArea } from './area'
 import { enqueueManual, jobModel, processJobs, requireAI, scheduledWork, type JobRow } from './ai'
-import { enqueueRefresh, enrichmentSources, jobInsert, processEnrichmentJobs, propertyEnrichment, scheduleEnrichment } from './enrichment'
+import { enqueueRefresh, enrichmentSources, jobInsert, processEnrichmentJobs, propertyEnrichment, researchAssessment, scheduleEnrichment } from './enrichment'
 import { tileConfig } from './tile'
 import { aiFields, assert, attributes, color, DEFAULT_VIEW, dueAt, HttpError, keys, object, rule, savedView, strings, text, timeZone } from './validation'
 
@@ -111,6 +111,17 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const method = request.method
   if (resource === 'me' && parts.length === 1 && method === 'GET') return response(user)
   if (resource === 'map' && id === 'config' && parts.length === 2 && method === 'GET') return response(tileConfig(env))
+  if (resource === 'research' && parts.length === 1 && method === 'POST') {
+    const b = await body(request); keys(b, ['enteredAddress', 'addressToken', 'county'])
+    const enteredAddress = text(b.enteredAddress, 'enteredAddress', 1000)
+    const location = await addressSelection(env, user, enteredAddress, b.addressToken)
+    assert(location.verificationStatus === 'verified', 'Search and select a geocoded address before researching')
+    const county = text(b.county, 'county', 30)
+    assert(['philadelphia', 'montgomery', 'bucks', 'delaware'].includes(county), 'Choose Philadelphia, Montgomery, Bucks, or Delaware County')
+    const [area, assessment] = await Promise.all([propertyArea(location, county, env), researchAssessment(env, location)])
+    // Ad-hoc research has no property identity: do not enqueue ingestion or write property-linked history.
+    return response({ enteredAddress, location, area, assessment })
+  }
   if (resource === 'bins' && !sub) {
     if (!id && method === 'GET') return response((await env.DB.prepare('SELECT id,name,color,position FROM bins WHERE owner_id=? ORDER BY position,id').bind(user.id).all<Bin>()).results)
     if (!id && method === 'POST') {

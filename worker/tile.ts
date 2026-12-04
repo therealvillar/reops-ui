@@ -1,13 +1,15 @@
-import type { TileConfig } from '../shared/types'
+import type { TileConfig, TileUnavailable } from '../shared/types'
 import type { Env } from './index'
-import { assert, HttpError } from './validation'
+import { assert } from './validation'
 
 const defaultUrl = 'https://api.maptiler.com/maps/streets-v4/{z}/{x}/{y}.png'
 const copyright = '<a href="https://www.maptiler.com/copyright/">© MapTiler</a> · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>'
 
-export function tileConfig(env: Env): TileConfig {
+// An absent key is an expected deployment state (e.g. local dev), so it is reported in a 200 body
+// rather than as a failed request; an invalid configuration is still a 503.
+export function tileConfig(env: Env): TileConfig | TileUnavailable {
   const key = env.MAPTILER_BROWSER_KEY
-  if (!key) throw new HttpError(503, 'Configure a licensed MapTiler browser key before loading map tiles')
+  if (!key) return { unavailable: 'Configure a licensed MapTiler browser key before loading map tiles' }
   assert(key.length <= 256 && !/\s/.test(key), 'Invalid MapTiler browser key', 503)
   const url = env.MAP_TILE_URL ?? defaultUrl
   assert(/^https:\/\/api\.maptiler\.com\/maps\/[a-z0-9-]+\/\{z\}\/\{x\}\/\{y\}\.png$/.test(url),

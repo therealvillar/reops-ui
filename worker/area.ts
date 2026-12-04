@@ -5,15 +5,20 @@ const radiusMeters = 500
 const philadelphiaRadiusMeters = 402.336
 const limit = 25
 const carto = 'https://phl.carto.com/api/v2/sql'
-const philadelphiaSources = [
+// cartodb_id is the unique, non-null CARTO row id on every table below; it breaks distance ties
+// (e.g. a deed and its mortgages sharing one parcel point) so identical searches return identical samples.
+const philadelphiaSources: readonly { table: string; name: string; dateField: string; dateMeaning: string; filter?: string }[] = [
   { table: 'opa_properties_public', name: 'Philadelphia property assessments', dateField: 'recording_date', dateMeaning: 'Most recent recording date (event-date proxy, not property creation)' },
   { table: 'rtt_summary', name: 'Philadelphia realty transfers', dateField: 'recording_date', dateMeaning: 'Transfer recording date' },
+  // Mortgages outnumber deeds and crowd them out of the mixed sample, so prices come from a deed-only sample.
+  { table: 'rtt_summary', name: 'Philadelphia recorded deeds', dateField: 'recording_date', dateMeaning: 'Deed recording date',
+    filter: `document_type LIKE '%DEED%' AND total_consideration >= 1000` },
   { table: 'permits', name: 'Philadelphia permits', dateField: 'permitissuedate', dateMeaning: 'Permit issue date' },
   { table: 'violations', name: 'Philadelphia violations', dateField: 'casecreateddate', dateMeaning: 'Case creation date' },
   { table: 'clean_seal', name: 'Philadelphia board-ups', dateField: 'casecreateddate', dateMeaning: 'Case creation date' },
   { table: 'business_licenses', name: 'Philadelphia business licenses', dateField: 'initialissuedate', dateMeaning: 'Initial issue date' },
   { table: 'demolitions', name: 'Philadelphia demolitions', dateField: 'start_date', dateMeaning: 'Demolition start date (event-date proxy)' },
-] as const
+]
 
 export function twoYearsBefore(now: Date): string {
   const date = new Date(now)
@@ -111,7 +116,7 @@ function buffer(longitude: number, latitude: number) {
   return { rings: [[...ring, ring[0]]], spatialReference: { wkid: 4326 } }
 }
 
-export async function propertyArea(property: Property, county: string | null, options: AreaOptions = {}): Promise<PropertyArea> {
+export async function propertyArea(property: Pick<Property, 'verificationStatus' | 'latitude' | 'longitude'>, county: string | null, options: AreaOptions = {}): Promise<PropertyArea> {
   assert(county !== null && Object.hasOwn(references, county), 'Choose Philadelphia, Montgomery, Bucks, or Delaware County')
   assert(property.verificationStatus === 'verified' && typeof property.latitude === 'number' && Number.isFinite(property.latitude) && Math.abs(property.latitude) <= 90 &&
     typeof property.longitude === 'number' && Number.isFinite(property.longitude) && Math.abs(property.longitude) <= 180, 'Select a geocoded address before loading nearby data')
@@ -123,9 +128,9 @@ export async function propertyArea(property: Property, county: string | null, op
   }))
   const queries: Promise<AreaSource>[] = []
   if (selected === 'philadelphia') {
-    for (const { table, name, dateField, dateMeaning } of philadelphiaSources) {
+    for (const { table, name, dateField, dateMeaning, filter } of philadelphiaSources) {
       const query = new URL(carto)
-      query.searchParams.set('q', `SELECT * FROM ${table} WHERE ${dateField} >= '${cutoff}' AND ${dateField} <= '${fetchedAt}' AND ST_DWithin(the_geom::geography, ST_SetSRID(ST_MakePoint(${property.longitude}, ${property.latitude}), 4326)::geography, ${philadelphiaRadiusMeters}) ORDER BY ST_Distance(the_geom::geography, ST_SetSRID(ST_MakePoint(${property.longitude}, ${property.latitude}), 4326)::geography) LIMIT ${limit}`)
+      query.searchParams.set('q', `SELECT * FROM ${table} WHERE ${dateField} >= '${cutoff}' AND ${dateField} <= '${fetchedAt}'${filter ? ` AND ${filter}` : ''} AND ST_DWithin(the_geom::geography, ST_SetSRID(ST_MakePoint(${property.longitude}, ${property.latitude}), 4326)::geography, ${philadelphiaRadiusMeters}) ORDER BY ST_Distance(the_geom::geography, ST_SetSRID(ST_MakePoint(${property.longitude}, ${property.latitude}), 4326)::geography), cartodb_id LIMIT ${limit}`)
       queries.push(loadSource(name, `https://cityofphiladelphia.github.io/carto-api-explorer/#${table}`, query).then(source => ({ ...source, dateField, dateMeaning })))
     }
   } else {
