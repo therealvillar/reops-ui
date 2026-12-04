@@ -77,14 +77,20 @@ export function estimateRefinance(input: RefinanceInputs) {
       !Number.isSafeInteger(input.monthsUntilRefi) || input.monthsUntilRefi > 600) {
     throw new Error('Complete the refinance assumptions: positive value and LTV (up to 100%), nonnegative amounts/rates, a 1–50 year term, and 0–600 whole months to refinance.')
   }
-  const grossLoan = cents(input.arv * input.ltvPercent / 100)
+  const percentageAmount = (amount: number, percent: number, complement = false) => {
+    const a = decimal(amount), p = decimal(percent)
+    const scale = 10n ** BigInt(a.places + p.places)
+    const units = complement ? 100n * 10n ** BigInt(p.places) - p.units : p.units
+    return Number((2n * a.units * units + scale) / (2n * scale)) / 100
+  }
+  const grossLoan = percentageAmount(input.arv, input.ltvPercent)
   if (grossLoan <= 0) throw new Error('The assumed refinance does not produce a positive loan.')
   const netProceeds = cents(grossLoan - input.costs)
   const cashRemaining = cents(Math.max(0, input.cashInvested - netProceeds))
   const surplusReturned = cents(Math.max(0, netProceeds - input.cashInvested))
   const termMonths = input.termYears * 12, rate = input.aprPercent / 1200
   const payment = cents(rate === 0 ? grossLoan / termMonths : grossLoan * rate / -Math.expm1(-termMonths * Math.log1p(rate)))
-  const effectiveRent = cents(input.monthlyRent * (1 - input.vacancyPercent / 100))
+  const effectiveRent = percentageAmount(input.monthlyRent, input.vacancyPercent, true)
   const monthlyCashFlow = cents(effectiveRent - input.monthlyOperating - payment)
   const paybackMonths = monthlyCashFlow > 0 ? Math.ceil(Math.round(cashRemaining * 100) / Math.round(monthlyCashFlow * 100)) : null
   const recovery = cashRemaining === 0 ? 'at-refinance' : paybackMonths === null ? 'no-positive-cash-flow'
