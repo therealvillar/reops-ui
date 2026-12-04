@@ -160,7 +160,7 @@ function buildShell(): void {
   sidebar.addEventListener('keydown', event => {
     if (event.key === 'Escape' && sidebar.classList.contains('menu-open')) { closeMenu(); menu.focus(); event.stopPropagation() }
   })
-  nav.append(button('Property search', () => { showingPortfolio = false; renderContent(); document.getElementById('researchAddress')?.focus() }, 'nav-link active'),
+  nav.append(button('Property search', () => { showingPortfolio = false; if (research.result) research.panel.hidden = false; renderContent(); document.getElementById('researchAddress')?.focus() }, 'nav-link active'),
     button('Existing properties', showPortfolio, 'nav-link'),
     button('◷  Notifications', openNotifications, 'nav-link'),
     button('☷  Pipeline bins', manageBins, 'nav-link'),
@@ -681,7 +681,8 @@ function openNotifications(): void {
   render()
   modal.body.append(button('Refresh notifications', async () => { await pollNotifications(); render() }, 'button small'), list)
 }
-document.addEventListener('click', event => {
+
+document.addEventListener('click', event => {
   const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a.skip-link') : null
   const target = link && document.getElementById(link.hash.slice(1))
   if (!target) return
