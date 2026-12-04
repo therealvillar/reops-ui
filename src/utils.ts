@@ -58,8 +58,10 @@ export function matchesAttribute(attributes: Property['attributes'], key: string
   if (value === undefined || value === null) return false
   const match = query.trim().match(/^(>=|<=|>|<|=|!=)\s*(.*)$/)
   if (!match) {
+    const textMatch = String(value).toLocaleLowerCase().includes(query.toLocaleLowerCase())
     const amount = isMoneyField(key) ? parseCurrency(query, true) : NaN
-    return String(value).toLocaleLowerCase().includes(Number.isFinite(amount) ? String(amount) : query.toLocaleLowerCase())
+    const storedAmount = typeof value === 'number' ? value : typeof value === 'string' ? parseCurrency(value, true) : NaN
+    return textMatch || (Number.isFinite(amount) && Number.isFinite(storedAmount) && String(storedAmount).includes(String(amount)))
   }
   const [, operator, expected] = match
   let left: number | string = String(value).toLocaleLowerCase()
