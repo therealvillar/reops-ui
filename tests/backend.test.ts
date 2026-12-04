@@ -612,6 +612,23 @@ test('oversized Census response streams are cancelled and never cached', async (
   } finally { globalThis.fetch = originalFetch }
 })
 
+test('address signing requires a secret of at least 32 characters and reports a short one as unconfigured', async () => {
+  const minimum = 'x'.repeat(32)
+  const signed = await new SignJWT({ query: '123 Main', normalized: '123 Main St', verified: true, latitude: 40.1, longitude: -73.2 })
+    .setProtectedHeader({ alg: 'HS256' }).setSubject(user.id).setIssuer('reops-address').setAudience('property-selection')
+    .setIssuedAt().setExpirationTime('15m').sign(new TextEncoder().encode(minimum))
+  const beforeCalls = censusCalls.length
+  for (const secret of [undefined, '', minimum.slice(1)]) {
+    const configured = { ...env, ADDRESS_TOKEN_SECRET: secret }
+    await assert.rejects(searchAddress(configured, user, '123 Main'), { status: 503, message: /signing is not configured/ })
+    // A misconfigured key must surface as 503, not be disguised as an invalid selection.
+    await assert.rejects(addressSelection(configured, user, '123 Main', signed), { status: 503, message: /signing is not configured/ })
+  }
+  assert.equal(censusCalls.length, beforeCalls)
+  const selected = await addressSelection({ ...env, ADDRESS_TOKEN_SECRET: minimum }, user, '123 Main', signed)
+  assert.equal(selected.verificationStatus, 'verified')
+})
+
 test('address selection rejects invalid coordinates and wrong token claims even when signed', async () => {
   const key = new TextEncoder().encode(signingSecret)
   const base = { query: '123 Main', normalized: '123 Main St', verified: true, latitude: 40.1, longitude: -73.2 }
