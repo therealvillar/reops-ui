@@ -18,6 +18,7 @@
 .research-feedback { font-size: .8rem; padding: 14px 22px; margin: 0; background: #edf2e7; color: #35564b }
 .research-candidates { display: flex; flex-wrap: wrap; gap: 8px }
 .research-candidates:not(:empty) { padding: 18px 22px }
+.research-candidates > .button { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere }
 .research-heading { display: flex; align-items: start; justify-content: space-between; gap: 20px; padding: 24px 26px 18px }
 .research-heading h2 { font-size: 1.25rem; margin: 0 0 6px; overflow-wrap: anywhere }
 .research-heading p { margin: 0; font-size: .78rem }

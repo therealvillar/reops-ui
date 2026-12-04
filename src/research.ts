@@ -192,6 +192,7 @@ export class ResearchWorkspace {
     const section = el('section', 'research-subject')
     section.append(el('h3', '', 'Subject property'))
     if (result.assessment.data) {
+      if (result.assessment.lookupUrl) section.append(this.link(`Open ${result.location.normalizedAddress} in the Philadelphia Property App ↗`, result.assessment.lookupUrl))
       section.append(el('p', 'muted', result.assessment.message))
       const list = el('dl', 'research-facts')
       for (const [key, name] of Object.entries(names)) {
@@ -203,7 +204,8 @@ export class ResearchWorkspace {
         item.append(el('dt', '', name), el('dd', '', display))
         list.append(item)
       }
-      section.append(list, this.link('Verify Philadelphia OPA source', result.assessment.url))
+      section.append(list)
+      section.append(this.link('Verify Philadelphia OPA dataset', result.assessment.url))
       return section
     }
     const status = el('p', 'research-subject-status')
@@ -220,8 +222,9 @@ export class ResearchWorkspace {
       item.append(el('dt', '', name), el('dd', '', value))
       facts.append(item)
     }
-    section.append(status, facts, el('p', 'muted', 'No subject value is inferred from nearby parcels. Look up the parcel directly before setting resale value.'),
-      this.link('Look up this parcel on Philadelphia OPA ↗', result.assessment.url))
+    section.append(status, facts, el('p', 'muted', 'No subject value is inferred from nearby parcels. Look up the parcel directly before setting resale value.'))
+    if (result.assessment.lookupUrl) section.append(this.link(`Look up ${result.location.normalizedAddress} in the Philadelphia Property App ↗`, result.assessment.lookupUrl))
+    section.append(this.link('Open Philadelphia OPA dataset catalog', result.assessment.url))
     return section
   }
 

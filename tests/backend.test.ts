@@ -761,12 +761,17 @@ test('unsaved exact assessment reuses permission gates, allowlist and unambiguou
   globalThis.fetch = (input, init) => upstream(new Request(input, init))
   try {
     const calls = opaCalls.length
-    assert.equal((await researchAssessment(env, location)).status, 'disabled')
+    const disabled = await researchAssessment(env, location)
+    assert.equal(disabled.status, 'disabled')
+    assert.equal(disabled.lookupUrl, 'https://property.phila.gov/?address=810+SUSQUEHANNA+RD%2C+PHILADELPHIA%2C+PA%2C+19111-1342')
+    assert.equal(disabled.url, 'https://opendataphilly.org/datasets/philadelphia-properties-and-assessment-history/')
     assert.equal(opaCalls.length, calls)
     const enabled = { ...env, PHILADELPHIA_OPA_ENABLED: 'true' }
     opaMode = 'exact'
     const exact = await researchAssessment(enabled, location)
     assert.equal(exact.status, 'ok')
+    assert.equal(exact.lookupUrl, disabled.lookupUrl)
+    assert.equal(exact.url, disabled.url)
     assert.equal(exact.data?.market_value, 236240)
     assert.equal(exact.data?.owner_1, undefined)
     for (const [mode, status] of [['none', 'no_match'], ['ambiguous', 'manual_review'], ['unit', 'manual_review'], ['invalid', 'unavailable']] as const) {

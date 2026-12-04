@@ -110,6 +110,7 @@ export interface PropertyResearch {
     status: 'ok' | 'disabled' | 'unavailable' | 'no_match' | 'manual_review'
     message: string
     url: string
+    lookupUrl: string | null
     data: Record<string, string | number | boolean | null> | null
   }
 }

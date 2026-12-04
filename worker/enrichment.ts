@@ -196,18 +196,21 @@ function matchRow(property: ResearchLocation, row: SourceRow, parcel: string | n
 }
 
 export async function researchAssessment(env: Env, location: ResearchLocation): Promise<PropertyResearch['assessment']> {
-  const base = { url: catalogUrl, data: null }
+  const address = subject(location)
+  const lookup = address ? new URL('https://property.phila.gov/') : null
+  if (lookup) lookup.searchParams.set('address', location.normalizedAddress!.trim())
+  const base = { url: catalogUrl, lookupUrl: lookup?.toString() ?? null, data: null }
   if (env.PHILADELPHIA_OPA_ENABLED !== 'true') return {
     ...base, status: 'disabled', message: 'Exact OPA lookup is disabled pending operator approval of dataset terms and schema. No subject valuation is available.',
   }
-  if (!subject(location)) return { ...base, status: 'no_match', message: 'Exact OPA lookup covers geocoded Philadelphia street addresses with a ZIP only.' }
+  if (!address) return { ...base, status: 'no_match', message: 'Exact OPA lookup covers geocoded Philadelphia street addresses with a ZIP only.' }
   try {
     const rows = await sourceRows(location, null)
     if (!rows.length) return { ...base, status: 'no_match', message: 'No exact OPA address match. Nearby assessments are not a subject-property valuation.' }
     if (rows.length !== 1 || !matchRow(location, rows[0], null)) return {
       ...base, status: 'manual_review', message: 'OPA returned an ambiguous or mismatched address/unit. Verify the parcel directly; no subject statistics are shown.',
     }
-    return { url: catalogUrl, status: 'ok', data: rows[0],
+    return { ...base, status: 'ok', data: rows[0],
       message: 'Exact street and ZIP match from Philadelphia OPA. Verify the parcel and unit. Assessment is not an appraisal or recommended offer.' }
   } catch {
     return { ...base, status: 'unavailable', message: 'OPA is unavailable or returned an unsupported schema. Check the source directly or search again later.' }
