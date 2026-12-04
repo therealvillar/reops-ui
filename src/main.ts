@@ -187,13 +187,18 @@ function buildShell(): void {
   const addButton = button('Add property', add, 'button')
   addButton.dataset.addProperty = ''
   pageHeader.append(heading)
+  let columnSave = Promise.resolve()
   research = new ResearchWorkspace(addButton, button('Existing properties', showPortfolio, 'button'), {
     add: prefill => createProperty(context, id => { showingPortfolio = true; research.panel.hidden = true; renderContent(); void open(id) }, prefill),
     started: () => { showingPortfolio = false; renderContent() },
     preferences: () => view,
-    saveColumns: async (kind, columns) => {
-      const next = { ...view, researchColumns: { ...view.researchColumns, [kind]: columns } }
-      await api<SavedView>('/view', 'PUT', next); view = next
+    saveColumns: (kind, columns) => {
+      const save = columnSave.catch(() => {}).then(async () => {
+        const next = { ...view, researchColumns: { ...view.researchColumns, [kind]: columns } }
+        await api<SavedView>('/view', 'PUT', next); view = next
+      })
+      columnSave = save
+      return save
     },
     tiles: () => tileConfig,
   })
