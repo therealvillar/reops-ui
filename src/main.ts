@@ -204,6 +204,7 @@ function buildShell(): void {
   })
   metrics = el('section', 'metrics'); metrics.setAttribute('aria-label', 'Workspace overview')
   portfolio = el('section', 'portfolio'); portfolio.tabIndex = -1; portfolio.hidden = true
+  document.querySelector<HTMLAnchorElement>('a.skip-link[href="#workspace"]')?.addEventListener('click', showPortfolio)
   portfolio.append(el('h2', '', 'Existing properties'), metrics)
   const workspace = el('section', 'workspace')
   workspace.id = 'workspace'; workspace.tabIndex = -1
