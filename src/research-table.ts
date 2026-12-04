@@ -1,10 +1,10 @@
-import { orderedResearchColumns, researchFields, type ResearchKind } from '../shared/research-data'
+import { orderedResearchColumns, researchFields, researchLabels, type ResearchKind } from '../shared/research-data'
 import type { AreaSource } from '../shared/types'
 import { announce, button, el, errorMessage } from './dom'
 
 export function researchTable(source: AreaSource, saved: string[] | undefined, save: (kind: ResearchKind, columns: string[]) => Promise<void>): HTMLElement {
   const details = el('details', 'record-source')
-  details.append(el('summary', '', `${source.name.replace('Philadelphia ', '')} · ${source.status === 'ok' ? `${source.records.length}${source.limited ? '+' : ''}` : source.status}`),
+  details.append(el('summary', '', `${source.kind ? researchLabels[source.kind] : source.name.replace('Philadelphia ', '')} · ${source.status === 'ok' ? `${source.records.length}${source.limited ? '+' : ''}` : source.status}`),
     el('p', 'muted', source.message))
   const link = el('a', 'research-source-link', 'Open official source')
   link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer'

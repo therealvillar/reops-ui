@@ -128,7 +128,7 @@ export class ResearchWorkspace {
       'RTT lists recorded document parties, not current contact addresses, loan balances or interest rates. A mortgage record alone does not establish a refinance. Permits describe approved scope, not verified completion; license and violation status may lag.'))
     const nearby = el('section', 'research-activity')
     nearby.append(el('h3', '', 'Nearby records'), el('p', 'muted',
-      `${result.area.county} · ${(result.area.radiusMeters / 1609.344).toFixed(2)} mi radius · ${result.area.cutoff?.slice(0, 10) ?? 'No date filter'} to ${result.area.fetchedAt.slice(0, 10)}. Up to 25 nearest records per type, not area totals or comparable sales.`))
+      `${result.area.county[0].toUpperCase()}${result.area.county.slice(1)} · ${(result.area.radiusMeters / 1609.344).toFixed(2)} mi radius · ${result.area.cutoff?.slice(0, 10) ?? 'No date filter'} to ${result.area.fetchedAt.slice(0, 10)}. Up to 25 nearest records per type, not area totals or comparable sales.`))
     const filters = el('fieldset', 'research-map-filters')
     filters.append(el('legend', '', 'Show record types on map'))
     const enabled = new Set<ResearchKind>(researchKinds)
@@ -145,7 +145,7 @@ export class ResearchWorkspace {
       filters.append(field)
     }
     const mapContainer = el('div', 'research-map')
-    nearby.append(filters, el('p', 'muted', 'Subject is always shown. Hover, focus or tap a record for details. Records without coordinates remain in the tables.'), mapContainer)
+    nearby.append(filters, el('p', 'muted', 'Subject is always shown. Hover, focus or tap a marker for details. Numbered markers list every grouped record; zoom in to separate nearby locations. Records without coordinates remain in the tables.'), mapContainer)
     const tables = el('div', 'research-sources')
     for (const source of result.area.sources) tables.append(researchTable(source, source.kind ? this.options.preferences().researchColumns?.[source.kind] : undefined, this.options.saveColumns))
     nearby.append(tables, el('p', 'research-limits', `Retrieved ${new Date(result.area.fetchedAt).toLocaleString()}. Public records can lag current conditions. Census coordinates are street-interpolated, not legal parcel boundaries. Verify title, occupancy and condition before an offer.`))

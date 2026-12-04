@@ -28,7 +28,7 @@ export function researchPrefill(result: PropertyResearch, addressToken?: string)
     if (!name || contacts.length >= CONTACT_LIMITS.contacts) return
     const existing = contacts.find(contact => contact.existingId === undefined && (contactsMatch(contact, { name, mailingAddress: address }) ||
       contact.name === name && contact.mailingAddress === address))
-    if (existing) { existing.notes = `${existing.notes}\n${relationship}: ${notes}`.slice(0, CONTACT_LIMITS.notes); return }
+    if (existing) { existing.notes = `${existing.notes}\n${relationship[0].toUpperCase()}${relationship.slice(1)}: ${notes}`.slice(0, CONTACT_LIMITS.notes); return }
     contacts.push({ name, mailingAddress: address, phones: [], emails: [], relationship, notes })
   }
   add(string('owner_1'), mailing, 'owner', 'OPA owner 1. Verify current ownership and mailing address.')

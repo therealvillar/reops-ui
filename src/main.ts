@@ -149,6 +149,17 @@ function buildShell(): void {
   brand.append(el('span', 'brand-mark', 'R'), el('span', '', 'reops'))
   const sideLabel = el('p', 'side-label', 'YOUR WORKSPACE')
   const nav = el('nav', 'side-nav'); nav.setAttribute('aria-label', 'Workspace')
+  nav.id = 'workspace-navigation'
+  const menu = button('Menu', () => {
+    const expanded = sidebar.classList.toggle('menu-open')
+    menu.setAttribute('aria-expanded', String(expanded))
+  }, 'button menu-toggle')
+  menu.setAttribute('aria-controls', nav.id); menu.setAttribute('aria-expanded', 'false')
+  const closeMenu = () => { sidebar.classList.remove('menu-open'); menu.setAttribute('aria-expanded', 'false') }
+  nav.addEventListener('click', event => { if (event.target instanceof Element && event.target.closest('button')) closeMenu() })
+  sidebar.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && sidebar.classList.contains('menu-open')) { closeMenu(); menu.focus(); event.stopPropagation() }
+  })
   nav.append(button('Property search', () => { showingPortfolio = false; renderContent(); document.getElementById('researchAddress')?.focus() }, 'nav-link active'),
     button('Existing properties', showPortfolio, 'nav-link'),
     button('◷  Notifications', openNotifications, 'nav-link'),
@@ -156,7 +167,7 @@ function buildShell(): void {
     button('◉  Map layers', manageLayers, 'nav-link'))
   const sideFooter = el('div', 'side-footer')
   sideFooter.append(el('span', 'tiny-stamp', user.stamp), el('strong', '', user.name))
-  sidebar.append(brand, sideLabel, nav, sideFooter)
+  sidebar.append(brand, menu, sideLabel, nav, sideFooter)
 
   const main = el('main', 'main')
   const topbar = el('header', 'topbar')
@@ -268,7 +279,6 @@ function refreshOptions(): void {
 function renderContent(): void {
   if (!metrics) return
   portfolio.hidden = !showingPortfolio
-  app.classList.toggle('search-first', !showingPortfolio && !research.result)
   if (!showingPortfolio) { map?.destroy(); map = undefined; return }
   const filtered = filterProperties(properties, view)
   const verified = properties.filter(p => p.verificationStatus === 'verified').length

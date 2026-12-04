@@ -3,7 +3,8 @@ import type { Bin, Layer, LayerFeature, Property, PropertyResearch, SavedView, T
 import { propertyLabel } from '../shared/property'
 import { button, el } from './dom'
 import { filterLayerFeatures, isMappable, propertyLayerVisible } from './utils'
-import { recordAddress, recordCoordinates, researchFields, researchKinds, researchLabels, type PublicRecord, type ResearchKind } from '../shared/research-data'
+import { recordAddress, recordCoordinates, researchFields, researchKinds, researchLabels, type ResearchKind } from '../shared/research-data'
+import { groupResearchRecords, mapCardPosition, type ResearchMapGroup, type ResearchMapRecord } from './research-utils'
 
 const recordColors: Record<ResearchKind, string> = {
   assessments: '#c6c6c2', permits: '#80ffea', violations: '#ff9580', licenses: '#8aff80',
@@ -19,8 +20,12 @@ export class PropertyMap {
   private propertiesLayer = L.layerGroup()
   private selection = L.layerGroup()
   private researchLayer = L.layerGroup()
+  private researchRecords = L.layerGroup()
   private research: PropertyResearch | null = null
   private researchFilterKey = ''
+  private researchKinds = new Set<ResearchKind>(researchKinds)
+  private recordCard = el('section', 'record-card')
+  private activeRecord: { group: ResearchMapGroup; marker: L.Marker } | undefined
   private researchRadius: L.Circle | undefined
   private researchMarker: L.Marker | undefined
   private points: Point[] = []
@@ -53,8 +58,24 @@ export class PropertyMap {
     this.propertiesLayer.addTo(this.map)
     this.selection.addTo(this.map)
     this.researchLayer.addTo(this.map)
+    this.researchRecords.addTo(this.map)
+    this.recordCard.id = `map-records-${crypto.randomUUID()}`
+    this.recordCard.hidden = true
+    this.recordCard.setAttribute('aria-label', 'Public records at this location')
+    canvas.append(this.recordCard)
+    L.DomEvent.disableClickPropagation(this.recordCard)
+    L.DomEvent.disableScrollPropagation(this.recordCard)
+    canvas.addEventListener('mouseleave', () => this.closeRecordCard())
+    canvas.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && this.activeRecord) {
+        this.closeRecordCard(); canvas.focus({ preventScroll: true }); event.stopPropagation()
+      }
+      if (event.target instanceof Node && this.recordCard.contains(event.target)) event.stopPropagation()
+    })
+    this.map.on('click', () => this.closeRecordCard())
+    this.map.on('move resize', () => this.positionRecordCard())
     this.map.on('dragstart zoomstart', () => { this.fitted = true })
-    this.map.on('zoomend', () => this.draw())
+    this.map.on('zoomend', () => { this.draw(); this.drawResearchRecords() })
     this.resize = new ResizeObserver(() => { if (!this.destroyed) this.map.invalidateSize({ pan: false }) })
     this.resize.observe(container)
     this.layoutFrame = requestAnimationFrame(() => this.map.invalidateSize({ pan: false }))
@@ -155,56 +176,110 @@ export class PropertyMap {
     if (result === this.research && this.researchFilterKey === filterKey) return
     this.research = result
     this.researchFilterKey = filterKey
+    this.researchKinds = new Set(enabled)
+    this.closeRecordCard()
+    this.researchRecords.clearLayers()
     this.researchLayer.clearLayers()
     this.researchRadius = undefined
     this.researchMarker = undefined
     if (!result || result.location.latitude === null || result.location.longitude === null) return
     const point: [number, number] = [result.location.latitude, result.location.longitude]
     this.researchRadius = L.circle(point, { radius: result.area.radiusMeters, className: 'research-map-radius', weight: 1, fillOpacity: 0.06 }).addTo(this.researchLayer)
-    const symbol = el('span', 'research-map-pin', '⌕')
-    const title = `Research only: ${result.location.normalizedAddress ?? result.enteredAddress}`
-    this.researchMarker = L.marker(point, { icon: L.divIcon({ html: symbol, className: 'safe-marker', iconSize: [42, 42], iconAnchor: [21, 21] }),
-      title, keyboard: true, zIndexOffset: 2000 })
-      .bindPopup(el('div', '', `${title}. Not saved to your pipeline.`))
-      .bindTooltip(el('span', '', title), { direction: 'top', offset: [0, -18], className: 'research-tooltip' }).addTo(this.researchLayer)
-    const groups = new Map<string, { point: [number, number]; records: { kind: ResearchKind; record: PublicRecord }[] }>()
-    for (const source of result.area.sources) {
-      if (!source.kind || !enabled.has(source.kind) || source.status !== 'ok') continue
+    this.drawResearchRecords()
+  }
+
+  private drawResearchRecords(): void {
+    if (this.destroyed) return
+    this.closeRecordCard()
+    this.researchRecords.clearLayers()
+    if (this.researchMarker) this.researchLayer.removeLayer(this.researchMarker)
+    this.researchMarker = undefined
+    if (!this.research || this.research.location.latitude === null || this.research.location.longitude === null) return
+    const entries: ResearchMapRecord[] = []
+    for (const source of this.research?.area.sources ?? []) {
+      if (!source.kind || !this.researchKinds.has(source.kind) || source.status !== 'ok') continue
       for (const record of source.records) {
         const point = recordCoordinates(record)
-        if (!point) continue
-        const key = point.join(',')
-        const group = groups.get(key) ?? { point, records: [] }
-        group.records.push({ kind: source.kind, record }); groups.set(key, group)
+        if (point) entries.push({ point, kind: source.kind, record })
       }
     }
-    for (const { point, records } of groups.values()) {
+    const groups = groupResearchRecords(entries, point => this.map.project(point, this.map.getZoom()))
+    const subjectPoint: [number, number] = [this.research.location.latitude, this.research.location.longitude]
+    const subjectPixel = this.map.project(subjectPoint, this.map.getZoom())
+    const subjectGroup = groups.find(group => this.map.project(group.point, this.map.getZoom()).distanceTo(subjectPixel) < 40)
+    const subjectSymbol = el('span', 'research-map-pin', '⌕')
+    if (subjectGroup) subjectSymbol.append(el('span', 'subject-record-count', String(subjectGroup.records.length)))
+    const subjectTitle = `Research only: ${this.research.location.normalizedAddress ?? this.research.enteredAddress}`
+    this.researchMarker = L.marker(subjectPoint, {
+      icon: L.divIcon({ html: subjectSymbol, className: 'safe-marker', iconSize: [42, 42], iconAnchor: [21, 21] }),
+      title: subjectTitle, keyboard: true, zIndexOffset: 2000,
+    }).addTo(this.researchLayer)
+    if (!subjectGroup) {
+      this.researchMarker.bindPopup(el('div', '', `${subjectTitle}. Not saved to your pipeline.`))
+        .bindTooltip(el('span', '', subjectTitle), { direction: 'top', offset: [0, -18], className: 'research-tooltip' })
+    }
+    for (const group of groups) {
+      const { point, records } = group
       const kinds = [...new Set(records.map(item => item.kind))]
       const symbol = el('span', 'research-record-pin', records.length > 1 ? String(records.length) : researchLabels[kinds[0]].slice(0, 2))
       symbol.style.setProperty('--pin-color', recordColors[kinds[0]])
       const dots = el('span', 'record-type-dots')
       for (const kind of kinds) { const dot = el('i'); dot.style.backgroundColor = recordColors[kind]; dots.append(dot) }
       symbol.append(dots)
-      const card = () => {
-        const node = el('div', 'record-hover-card')
-        for (const { kind, record } of records) {
-          const item = el('div', 'record-hover-item')
-          item.append(el('strong', '', `${researchLabels[kind]} · ${recordAddress(record)}`))
-          for (const [field, label] of Object.entries(researchFields[kind]).filter(([field]) => !['address', 'street_address', 'location'].includes(field) && record[field] != null).slice(0, 7)) {
-            item.append(el('p', '', `${label}: ${record[field]}`))
-          }
-          node.append(item)
-        }
-        return node
-      }
-      const title = `${kinds.map(kind => researchLabels[kind]).join(', ')}: ${recordAddress(records[0].record)}`
-      const marker = L.marker(point, {
+      const title = `${records.length} ${records.length === 1 ? 'record' : 'records'} · ${kinds.map(kind => researchLabels[kind]).join(', ')}`
+      const marker = group === subjectGroup ? this.researchMarker : L.marker(point, {
         icon: L.divIcon({ html: symbol, className: 'safe-marker record-marker', iconSize: [32, 32], iconAnchor: [16, 16] }),
         title, keyboard: true, zIndexOffset: 500,
-      }).bindTooltip(card, { direction: 'top', className: 'record-tooltip', interactive: true }).bindPopup(card).addTo(this.researchLayer)
-      marker.getElement()?.addEventListener('focus', () => marker.openTooltip())
-      marker.getElement()?.addEventListener('blur', () => marker.closeTooltip())
+      }).addTo(this.researchRecords)
+      if (group === subjectGroup) {
+        subjectSymbol.append(dots)
+        marker.getElement()?.classList.add('record-marker')
+        marker.getElement()?.setAttribute('title', `${subjectTitle} · ${title}`)
+      }
+      marker.getElement()?.setAttribute('aria-label', group === subjectGroup ? `${subjectTitle} · ${title}` : title)
+      marker.on('mouseover click', () => this.openRecordCard(group, marker))
+      marker.getElement()?.addEventListener('focus', () => this.openRecordCard(group, marker))
+      marker.getElement()?.setAttribute('aria-controls', this.recordCard.id)
+      marker.getElement()?.setAttribute('aria-expanded', 'false')
     }
+  }
+
+  private openRecordCard(group: ResearchMapGroup, marker: L.Marker): void {
+    this.closeRecordCard()
+    this.activeRecord = { group, marker }
+    const heading = el('div', 'record-card-heading')
+    const close = button('×', () => { this.closeRecordCard(); this.map.getContainer().focus({ preventScroll: true }) }, 'icon-button')
+    close.setAttribute('aria-label', 'Close record details')
+    heading.append(el('strong', '', `${marker === this.researchMarker ? 'Research subject · ' : ''}${group.records.length} ${group.records.length === 1 ? 'record' : 'records'} at this marker`), close)
+    const content = el('div', 'record-hover-card')
+    content.tabIndex = 0
+    content.setAttribute('aria-label', 'Grouped public records')
+    for (const { kind, record } of group.records) {
+      const item = el('div', 'record-hover-item')
+      item.append(el('strong', '', `${researchLabels[kind]} · ${recordAddress(record)}`))
+      for (const [field, label] of Object.entries(researchFields[kind]).filter(([field]) => !['address', 'street_address', 'location'].includes(field) && record[field] != null).slice(0, 7)) {
+        item.append(el('p', '', `${label}: ${record[field]}`))
+      }
+      content.append(item)
+    }
+    this.recordCard.replaceChildren(heading, content)
+    this.recordCard.hidden = false
+    marker.getElement()?.setAttribute('aria-expanded', 'true')
+    this.positionRecordCard()
+  }
+
+  private positionRecordCard(): void {
+    if (!this.activeRecord || this.destroyed) return
+    const point = this.map.latLngToContainerPoint(this.activeRecord.marker.getLatLng()), viewport = this.map.getSize()
+    if (point.x < 0 || point.y < 0 || point.x > viewport.x || point.y > viewport.y) { this.closeRecordCard(); return }
+    const { left, top } = mapCardPosition(point, this.recordCard.getBoundingClientRect(), { width: viewport.x, height: viewport.y })
+    this.recordCard.style.left = `${left}px`; this.recordCard.style.top = `${top}px`
+  }
+
+  private closeRecordCard(): void {
+    this.activeRecord?.marker.getElement()?.setAttribute('aria-expanded', 'false')
+    this.activeRecord = undefined
+    this.recordCard.hidden = true
   }
 
   focusResearch(reveal = false): void {
@@ -222,6 +297,7 @@ export class PropertyMap {
   destroy(): void {
     sessionViewport = { center: this.map.getCenter(), zoom: this.map.getZoom() }
     this.destroyed = true
+    this.closeRecordCard()
     cancelAnimationFrame(this.layoutFrame)
     this.resize.disconnect()
     // Leaflet's pending zoom transition still reads its pane after remove().

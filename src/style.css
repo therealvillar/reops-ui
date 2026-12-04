@@ -119,9 +119,9 @@
 .research-record-pin { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border: 2px solid var(--pin-color); background: var(--canvas); color: var(--text); font-size: 11px; font-weight: 800; border-radius: 6px; box-shadow: 0 3px 8px var(--shadow) }
 .record-type-dots { position: absolute; display: flex; gap: 2px; bottom: -5px; background: var(--canvas); padding: 2px }
 .record-type-dots i { width: 5px; height: 5px; border-radius: 50% }
-.record-tooltip, .record-hover-card { max-width: min(320px, 70vw); white-space: normal; overflow-wrap: anywhere }
-.leaflet-tooltip.record-tooltip { width: min(320px, 70vw); padding: 12px }
-.record-hover-card { max-height: 260px; overflow: auto; font-size: .8rem }
+.record-card { position: absolute; z-index: 1100; width: min(340px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 12px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--text); box-shadow: 0 4px 16px var(--shadow); display: flex; flex-direction: column; gap: 8px; overflow: hidden }
+.record-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: .8rem }
+.record-hover-card { min-height: 0; max-height: 240px; overflow: auto; font-size: .8rem; white-space: normal; overflow-wrap: anywhere }
 .record-hover-item + .record-hover-item { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px }
 .research-sources .column-order { border: 0; padding-block: 12px }
 .column-order-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin-block: 12px }
@@ -151,14 +151,11 @@
 .prefill-details[open] { margin-bottom: 14px }
 .portfolio > h2 { margin-block: 12px 20px }
 [hidden] { display: none !important }
-.search-first .sidebar { display: none }
-.search-first .main { width: 100%; margin-left: 0 }
-.search-first .page { max-width: 1180px; padding-top: min(18vh, 160px) }
-.search-first h1 { font-size: 2rem }
 @keyframes research-pulse { 0% { box-shadow: 0 0 0 0 #80ffea99 } 100% { box-shadow: 0 0 0 22px #80ffea00 } }
 .research-pulse .research-map-pin { animation: research-pulse 1s ease-out 3 }
 .leaflet-tooltip.research-tooltip { width: max-content; max-width: min(280px, 70vw); white-space: normal; text-align: center }
-.research-map-pin { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--info); color: var(--canvas); border: 3px solid var(--canvas); font-size: 25px; box-shadow: 0 4px 12px var(--shadow) }
+.research-map-pin { position: relative; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--info); color: var(--canvas); border: 3px solid var(--canvas); font-size: 25px; box-shadow: 0 4px 12px var(--shadow) }
+.subject-record-count { position: absolute; top: -10px; right: -10px; min-width: 24px; padding: 2px 5px; border: 1px solid var(--info); border-radius: 5px; background: var(--canvas); color: var(--text); font-size: 12px; font-weight: 800 }
 .research-map-radius { stroke: var(--info); fill: var(--info) }
 @media (max-width: 1100px) {
   .research-search { flex-wrap: wrap }
@@ -183,7 +180,6 @@
   .research-search .button { padding-inline: 10px }
   .contact-grid { grid-template-columns: 1fr }
   .contact-grid .field { grid-column: 1 / -1 }
-  .search-first .page { padding-top: 42px }
 }
 * { box-sizing: border-box }
 body { margin: 0 }
@@ -227,6 +223,7 @@ small { line-height: 1.5 }
 .brand-mark { background: var(--selection); color: var(--text); width: 34px; height: 34px; border-radius: 9px 9px 9px 2px; display: inline-grid; place-items: center; font-size: 1.4rem; font-weight: 800; font-family: var(--font-proportional) }
 .side-label { color: var(--muted); font-size: .58rem; letter-spacing: .15em; padding: 50px 12px 16px }
 .side-nav { display: grid; gap: 7px }
+.menu-toggle { display: none }
 .nav-link { border: 0; border-radius: 7px; background: transparent; color: var(--muted); text-align: left; min-height: 46px; padding: 12px; font-size: .82rem; font-weight: 500 }
 .nav-link:hover { background: var(--surface) }
 .nav-link.active { background: var(--selection); color: var(--text) }
@@ -446,12 +443,13 @@ progress::-moz-progress-bar { background: var(--success) }
 }
 @media (max-width: 760px) {
   #app { display: block }
-  .sidebar { width: 100%; position: static; padding: 16px 20px; flex-direction: row; align-items: center; justify-content: space-between }
+  .sidebar { width: 100%; position: relative; padding: 14px 20px; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px }
   .brand { padding: 0; font-size: 1.5rem }
   .side-label, .side-footer { display: none }
-  .side-nav { display: flex; gap: 3px; flex-wrap: wrap; justify-content: flex-end }
-  .nav-link { font-size: .65rem; padding: 8px; min-height: 36px }
-  .nav-link.active { display: none }
+  .menu-toggle { display: inline-flex; align-items: center }
+  .side-nav { display: none; position: absolute; right: 14px; top: calc(100% - 2px); width: min(260px, calc(100vw - 28px)); padding: 8px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--sidebar); box-shadow: 0 8px 20px var(--shadow) }
+  .sidebar.menu-open .side-nav { display: grid }
+  .side-nav .nav-link { font-size: .85rem; padding: 10px 12px; min-height: 44px; max-width: none; white-space: nowrap }
   .main { margin-left: 0; width: 100% }
   .topbar { height: 62px; padding: 0 20px }
   .account-controls { gap: 12px }
@@ -495,7 +493,6 @@ progress::-moz-progress-bar { background: var(--success) }
 }
 @media (max-width: 430px) {
   .sidebar { padding: 14px }
-  .nav-link { max-width: 88px; font-size: .6rem; padding: 6px }
   .page { padding-inline: 14px }
   .page-header { flex-direction: column; gap: 12px }
   .page-header .button { margin-top: 0 }
