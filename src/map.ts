@@ -206,7 +206,12 @@ export class PropertyMap {
     const groups = groupResearchRecords(entries, point => this.map.project(point, this.map.getZoom()))
     const subjectPoint: [number, number] = [this.research.location.latitude, this.research.location.longitude]
     const subjectPixel = this.map.project(subjectPoint, this.map.getZoom())
-    const subjectGroup = groups.find(group => this.map.project(group.point, this.map.getZoom()).distanceTo(subjectPixel) < 40)
+    const subjectGroups = groups.filter(group => this.map.project(group.point, this.map.getZoom()).distanceTo(subjectPixel) < 40)
+    const subjectGroup = subjectGroups[0]
+    if (subjectGroup) {
+      subjectGroup.records = subjectGroups.flatMap(group => group.records)
+      for (const group of subjectGroups.slice(1)) groups.splice(groups.indexOf(group), 1)
+    }
     const subjectSymbol = el('span', 'research-map-pin', '⌕')
     if (subjectGroup) subjectSymbol.append(el('span', 'subject-record-count', String(subjectGroup.records.length)))
     const subjectTitle = `Research only: ${this.research.location.normalizedAddress ?? this.research.enteredAddress}`
