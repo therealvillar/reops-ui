@@ -13,6 +13,7 @@ import worker from '../worker/index'
 import type { Env } from '../worker/index'
 import type { AddressCandidate, AIJob, Bin, Detail, Layer, Notification, Property, PropertyArea, PropertyResearch, Reminder, SavedView, User } from '../shared/types'
 import type { Contact } from '../shared/contacts'
+import { formatCurrency, parseCurrency } from '../shared/currency'
 
 let mf: Miniflare, db: D1Database, env: Env
 let runtimeDirectory: string | undefined
@@ -293,6 +294,21 @@ test('optimistic property updates are atomic, author stamps immutable, history a
   await assert.rejects(db.prepare("UPDATE property_history SET action='forged' WHERE property_id=?").bind(p.id).run(), /append-only/)
   await assert.rejects(db.prepare('DELETE FROM property_history WHERE property_id=?').bind(p.id).run(), /append-only/)
   await assert.rejects(db.prepare("UPDATE notes SET body='forged' WHERE property_id=?").bind(p.id).run(), /append-only/)
+})
+
+test('formatted money and shorthand save and edit as numeric D1 attributes with cents preserved', async () => {
+  const property = await createProperty('Currency round trip', { attributes: { Budget: parseCurrency('10k'), 'Last sold price': parseCurrency('$100,000.25') } })
+  assert.equal(property.attributes.Budget, 10000)
+  const updated = await api<Property>(`properties/${property.id}`, 'PATCH', {
+    version: property.version, attributes: { Budget: parseCurrency(formatCurrency(123456.78)), 'Last sold price': property.attributes['Last sold price'] },
+  })
+  assert.equal(updated.status, 200)
+  assert.equal(updated.data.attributes.Budget, 123456.78)
+  const stored = await db.prepare("SELECT json_extract(data,'$.attributes.Budget') AS amount, json_type(data,'$.attributes.Budget') AS type FROM properties WHERE id=?").bind(property.id).first<{ amount: number; type: string }>()
+  assert.deepEqual(stored, { amount: 123456.78, type: 'real' })
+  const reloaded = (await api<Detail>(`properties/${property.id}`)).data.property
+  assert.equal(reloaded.attributes['Last sold price'], 100000.25)
+  assert.equal(parseCurrency(formatCurrency(Number(reloaded.attributes.Budget))), 123456.78)
 })
 
 test('explicit viewer/editor grants allow collaboration while preserving the original creator and owner bin scope', async () => {

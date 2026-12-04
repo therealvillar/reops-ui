@@ -1,6 +1,7 @@
 import { CONTACT_LIMITS, contactsMatch, type ContactDraft } from '../shared/contacts'
 import type { Property, PropertyResearch } from '../shared/types'
 import { researchLabels } from '../shared/research-data'
+import { isMoneyField, parseCurrency } from '../shared/currency'
 
 export interface PropertyPrefill {
   researched?: boolean
@@ -20,7 +21,11 @@ export function researchPrefill(result: PropertyResearch, addressToken?: string)
     sale_date: 'Last sold date', sale_price: 'Last sold price', total_livable_area: 'Living area sq ft',
     total_area: 'Lot area sq ft', frontage: 'Frontage ft', depth: 'Depth ft', zoning: 'Zoning',
     building_code_description: 'Property type', category_code_description: 'Existing use', market_value: 'OPA assessment' }
-  for (const [key, name] of Object.entries(mappings)) if (data[key] != null && data[key] !== '') attributes[name] = data[key]
+  for (const [key, name] of Object.entries(mappings)) if (data[key] != null && data[key] !== '') {
+    const value = data[key]
+    const amount = isMoneyField(key) && typeof value === 'string' ? parseCurrency(value, true) : NaN
+    attributes[name] = Number.isFinite(amount) ? amount : value
+  }
   if (mailing) attributes['Tax mailing address'] = mailing.slice(0, 2000)
   const contacts: ContactDraft[] = []
   const add = (name: string, address: string, relationship: 'owner' | 'seller' | 'buyer' | 'contractor' | 'licensee', notes: string) => {

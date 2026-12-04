@@ -1,5 +1,7 @@
 import type { AreaSource } from '../shared/types'
 import type { PublicRecord, ResearchKind } from '../shared/research-data'
+import { formatCurrency as usd } from '../shared/currency'
+export { parseCurrency, formatCurrencyInput } from '../shared/currency'
 
 export interface ResearchMapRecord { point: [number, number]; kind: ResearchKind; record: PublicRecord }
 export interface ResearchMapGroup { point: [number, number]; records: ResearchMapRecord[] }
@@ -47,8 +49,6 @@ export function numericStat(value: unknown): number | null {
 
 export interface Insight { label: string; value: string; note?: string }
 type SourceRecord = AreaSource['records'][number]
-
-const usd = (value: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value)
 
 export function median(values: number[]): number | null {
   if (!values.length) return null
@@ -149,14 +149,4 @@ export function offerBreakdown(value: number, repairs: number, costs: number, pr
   if (ceiling === null) return null
   return [{ label: 'Expected resale', value, sign: '' }, { label: 'Repairs + contingency', value: repairs, sign: '−' },
     { label: 'Other costs', value: costs, sign: '−' }, { label: 'Target profit', value: profit, sign: '−' }, { label: 'Offer ceiling', value: ceiling, sign: '=' }]
-}
-
-export function parseCurrency(value: string): number {
-  const cleaned = value.replace(/[$,\s]/g, '')
-  return /^\d+(\.\d+)?$/.test(cleaned) ? Number(cleaned) : NaN
-}
-
-export function formatCurrencyInput(value: string): string {
-  const parsed = parseCurrency(value)
-  return Number.isFinite(parsed) ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(parsed) : value
 }

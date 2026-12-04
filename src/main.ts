@@ -373,7 +373,7 @@ function renderTable(records: Property[]): void {
       } else if (field === 'tags') for (const tag of property.tags) td.append(el('span', 'tag', tag))
       else if (field === 'creatorStamp') { const stamp = el('span', 'stamp small-stamp', property.creatorStamp); stamp.title = property.creatorName; td.append(stamp) }
       else if (field === 'createdAt' || field === 'updatedAt') td.textContent = new Date(String(value)).toLocaleString()
-      else td.textContent = displayValue(value)
+      else td.textContent = displayValue(value, field)
       tr.append(td)
     }
     const openCell = el('td')

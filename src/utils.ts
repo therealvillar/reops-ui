@@ -1,5 +1,6 @@
 import type { AIRule, Bin, Layer, LayerFeature, Property, SavedView } from '../shared/types'
 import { propertyLabel } from '../shared/property'
+import { displayMoneyField, isMoneyField, parseCurrency } from '../shared/currency'
 
 export const defaultView: SavedView = {
   columns: ['displayAddress', 'binId', 'tags', 'verificationStatus', 'updatedAt'],
@@ -39,11 +40,11 @@ export function restoreSavedView(value: unknown): SavedView {
   return { ...structuredClone(defaultView), ...saved, filters: { ...defaultView.filters, ...saved.filters } }
 }
 
-export function displayValue(value: unknown): string {
+export function displayValue(value: unknown, field = ''): string {
   if (value === null || value === undefined || value === '') return '—'
   if (Array.isArray(value)) return value.join(', ')
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
-  return String(value)
+  return displayMoneyField(value, field)
 }
 
 export function verificationStatusLabel(status: Property['verificationStatus']): string {
@@ -56,14 +57,20 @@ export function matchesAttribute(attributes: Property['attributes'], key: string
   const value = attributes[key]
   if (value === undefined || value === null) return false
   const match = query.trim().match(/^(>=|<=|>|<|=|!=)\s*(.*)$/)
-  if (!match) return String(value).toLocaleLowerCase().includes(query.toLocaleLowerCase())
+  if (!match) {
+    const textMatch = String(value).toLocaleLowerCase().includes(query.toLocaleLowerCase())
+    const amount = isMoneyField(key) ? parseCurrency(query, true) : NaN
+    const storedAmount = typeof value === 'number' ? value : typeof value === 'string' ? parseCurrency(value, true) : NaN
+    return textMatch || (Number.isFinite(amount) && Number.isFinite(storedAmount) && String(storedAmount).includes(String(amount)))
+  }
   const [, operator, expected] = match
   let left: number | string = String(value).toLocaleLowerCase()
   let right: number | string = expected.toLocaleLowerCase()
   if (typeof value === 'number') {
-    if (!expected.trim() || !Number.isFinite(Number(expected))) return false
+    const amount = isMoneyField(key) ? parseCurrency(expected, true) : Number(expected)
+    if (!expected.trim() || !Number.isFinite(amount)) return false
     left = value
-    right = Number(expected)
+    right = amount
   } else if (/^\d{4}-\d{2}-\d{2}(T|$)/.test(String(value)) && /^\d{4}-\d{2}-\d{2}(T|$)/.test(expected)) {
     const a = Date.parse(String(value)); const b = Date.parse(expected)
     if (!Number.isFinite(a) || !Number.isFinite(b)) return false

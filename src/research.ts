@@ -5,6 +5,7 @@ import { offerCalculator } from './calculator'
 import { PropertyMap } from './map'
 import { researchPrefill, type PropertyPrefill } from './research-prefill'
 import { researchTable } from './research-table'
+import { displayMoneyField } from '../shared/currency'
 
 const names: Record<string, string> = {
   parcel_number: 'Tax ID / OPA account', building_code_description: 'Property type', category_code_description: 'Existing use',
@@ -115,7 +116,7 @@ export class ResearchWorkspace {
     controls.append(button('Add property', () => this.options.add(researchPrefill(result, this.addressToken)), 'button primary'),
       button('Clear research', () => { this.sequence++; this.clear(); this.panel.hidden = true }, 'text-button'))
     header.append(title, controls)
-    const grid = el('div', 'research-grid')
+    const grid = el('div', 'research-grid research-with-calculator')
     grid.append(this.subject(result), offerCalculator())
     const history = el('section', 'research-activity')
     history.append(el('h3', '', 'Subject history'), el('p', 'muted',
@@ -160,9 +161,7 @@ export class ResearchWorkspace {
       const facts = el('dl', 'research-facts')
       for (const [key, name] of Object.entries(names)) {
         const value = result.assessment.data[key], row = el('div')
-        const display = typeof value === 'number' && ['sale_price', 'market_value'].includes(key)
-          ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value)
-          : value == null || value === '' ? 'Not reported' : String(value)
+        const display = displayMoneyField(value, key)
         row.append(el('dt', '', name), el('dd', '', display)); facts.append(row)
       }
       const mailing = el('div', 'full-width'), address = researchPrefill(result).attributes['Tax mailing address']

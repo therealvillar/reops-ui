@@ -139,6 +139,30 @@
 .closing-assumptions small { display: block; margin-block: 6px 12px }
 .closing-assumptions .field { margin-block: 12px }
 .research-budget input { min-width: 0; width: 100%; font-variant-numeric: tabular-nums }
+.research-grid.research-with-calculator { grid-template-columns: 1fr; gap: 18px }
+.research-with-calculator .research-facts { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px 18px }
+.calculator-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; align-items: start }
+.calculator-column { min-width: 0 }
+.calculator-column h4 { font-size: .95rem; margin: 20px 0 14px }
+.calculator-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
+.calculator-fields .field { margin: 0; min-width: 0 }
+.calculator-fields label { font-size: .8rem }
+.calculator-fields small { line-height: 1.5 }
+.calculator-column .closing-assumptions { margin-top: 0; padding-block: 10px }
+.calculator-column .closing-assumptions .calculator-fields { margin-block: 12px }
+.calculator-column .research-offer { padding-block: 12px }
+.calculator-unavailable { font-size: .85rem; color: var(--warning); margin-block: 12px }
+.money-input { font-variant-numeric: tabular-nums }
+.money-input:read-only { background: var(--selection); font-weight: 700 }
+input[aria-invalid="true"] { border-color: var(--error) }
+.currency-feedback { grid-column: 1 / -1; font-size: .78rem; line-height: 1.5 }
+.currency-feedback:empty { display: none }
+@media (max-width: 1050px) {
+  .calculator-columns { grid-template-columns: 1fr; gap: 12px }
+}
+@media (max-width: 760px) {
+  .research-budget input, .research-budget select, .money-input { font-size: 1rem; min-height: 44px }
+}
 .contact-editor { border-top: 1px solid var(--line); padding-top: 22px }
 .contact-fields { min-width: 0; border: 1px solid var(--line); padding: 16px; margin: 0 }
 .contact-fields legend { font-weight: 600 }
@@ -484,7 +508,8 @@ progress::-moz-progress-bar { background: var(--success) }
   .board-column { flex-basis: 245px }
   .dialog-header { padding: 20px }
   .dialog-body { padding: 20px }
-  .attribute-row { grid-template-columns: 1fr 80px 32px }
+  .attribute-row { grid-template-columns: minmax(0, 1fr) 95px 32px }
+  .attribute-row input.money-input { font-size: 1rem; min-height: 44px }
   .attribute-row input[name="attribute-value"] { grid-column: 1 / 3; grid-row: 2 }
   .attribute-row .icon-button { grid-column: 3; grid-row: 1 / 3 }
   .sort-row { grid-template-columns: 24px 1fr 36px }
