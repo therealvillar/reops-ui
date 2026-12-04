@@ -96,7 +96,6 @@ export class ResearchWorkspace {
       const result = await api<PropertyResearch>('/research', 'POST', { enteredAddress, county, addressToken: candidate.token })
       if (request !== this.sequence) return
       this.result = result; this.addressToken = candidate.token; this.candidates.replaceChildren()
-      this.options.started()
       this.feedback.textContent = 'Research complete. Review the property, then add it to your pipeline. No record has been saved.'
       this.render(); announce(`Research loaded for ${candidate.label}.`)
     } catch (error) {
