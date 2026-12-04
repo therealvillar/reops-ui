@@ -1,6 +1,9 @@
 export type VerificationStatus = 'unverified' | 'verified' | 'ambiguous' | 'failed'
 export type AddressParts = Partial<Record<'houseNumber' | 'predirectional' | 'street' | 'streetSuffix' |
   'postdirectional' | 'unit' | 'city' | 'state' | 'zip', string>>
+import type { ResearchKind } from './research-data'
+import type { PropertyContact } from './contacts'
+
 export interface User {
   id: string
   name: string
@@ -50,6 +53,7 @@ export interface AIRule {
   fields: string[]
 }
 export interface Detail {
+  contacts?: PropertyContact[]
   property: Property; notes: Note[]; history: Activity[]; reminders: Reminder[]
   aiJobs: AIJob[]; aiRule: AIRule | null
   enrichmentSources: EnrichmentSource[]
@@ -85,6 +89,8 @@ export interface AddressCandidate {
 }
 export type AreaCounty = 'philadelphia' | 'montgomery' | 'bucks' | 'delaware'
 export interface AreaSource {
+  kind?: ResearchKind
+  scope?: 'subject' | 'nearby'
   name: string
   url: string
   status: 'ok' | 'unavailable' | 'reference'
@@ -106,6 +112,7 @@ export interface PropertyResearch {
   enteredAddress: string
   location: ResearchLocation
   area: PropertyArea
+  subjectSources?: AreaSource[]
   assessment: {
     status: 'ok' | 'disabled' | 'unavailable' | 'no_match' | 'manual_review'
     message: string
@@ -125,6 +132,7 @@ export interface LayerFeature {
   propertyId?: string
 }
 export interface SavedView {
+  researchColumns?: Partial<Record<ResearchKind, string[]>>
   columns: string[]; sorts: { field: string; direction: 'asc' | 'desc' }[]
   filters: { search: string; binId: string; tag: string; attribute: string; value: string }
   layers: string[]

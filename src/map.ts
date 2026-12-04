@@ -3,6 +3,12 @@ import type { Bin, Layer, LayerFeature, Property, PropertyResearch, SavedView, T
 import { propertyLabel } from '../shared/property'
 import { button, el } from './dom'
 import { filterLayerFeatures, isMappable, propertyLayerVisible } from './utils'
+import { recordAddress, recordCoordinates, researchFields, researchKinds, researchLabels, type PublicRecord, type ResearchKind } from '../shared/research-data'
+
+const recordColors: Record<ResearchKind, string> = {
+  assessments: '#c6c6c2', permits: '#80ffea', violations: '#ff9580', licenses: '#8aff80',
+  deeds: '#9580ff', transfers: '#ff80bf', mortgages: '#ffff80', boardups: '#ffca80', demolitions: '#ffffff',
+}
 
 interface Point { id: string; label: string; latitude: number; longitude: number; color: string; propertyId?: string; layer: string }
 let sessionViewport: { center: L.LatLng; zoom: number } | undefined
@@ -14,6 +20,7 @@ export class PropertyMap {
   private selection = L.layerGroup()
   private researchLayer = L.layerGroup()
   private research: PropertyResearch | null = null
+  private researchFilterKey = ''
   private researchRadius: L.Circle | undefined
   private researchMarker: L.Marker | undefined
   private points: Point[] = []
@@ -21,6 +28,8 @@ export class PropertyMap {
   private fitted = Boolean(sessionViewport)
   private selectedId: string | undefined
   private resize: ResizeObserver
+  private layoutFrame: number
+  private destroyed = false
   private tileStatus = el('div', 'map-status')
 
   constructor(container: HTMLElement, private openDetail: (id: string) => void, tiles: TileConfig | string) {
@@ -46,9 +55,9 @@ export class PropertyMap {
     this.researchLayer.addTo(this.map)
     this.map.on('dragstart zoomstart', () => { this.fitted = true })
     this.map.on('zoomend', () => this.draw())
-    this.resize = new ResizeObserver(() => this.map.invalidateSize({ pan: false }))
+    this.resize = new ResizeObserver(() => { if (!this.destroyed) this.map.invalidateSize({ pan: false }) })
     this.resize.observe(container)
-    requestAnimationFrame(() => this.map.invalidateSize({ pan: false }))
+    this.layoutFrame = requestAnimationFrame(() => this.map.invalidateSize({ pan: false }))
   }
 
   update(properties: Property[], bins: Bin[], layers: Layer[], features: Map<string, LayerFeature[]>, view: SavedView): number {
@@ -67,8 +76,8 @@ export class PropertyMap {
     if (!this.fitted && points.length) {
       this.fitted = true
       const focus = visible.length ? points.filter(p => p.propertyId) : points
-      if (focus.length === 1) this.map.setView([focus[0].latitude, focus[0].longitude], 15)
-      else this.map.fitBounds(L.latLngBounds(focus.map(p => [p.latitude, p.longitude])), { padding: [48, 48], maxZoom: 15 })
+      if (focus.length === 1) this.map.setView([focus[0].latitude, focus[0].longitude], 15, { animate: false })
+      else this.map.fitBounds(L.latLngBounds(focus.map(p => [p.latitude, p.longitude])), { padding: [48, 48], maxZoom: 15, animate: false })
     }
     const key = JSON.stringify(points)
     if (key !== this.pointKey) {
@@ -80,6 +89,7 @@ export class PropertyMap {
   }
 
   private draw(focusPropertyId?: string): void {
+    if (this.destroyed) return
     this.references.clearLayers()
     this.propertiesLayer.clearLayers()
     this.selection.clearLayers()
@@ -140,9 +150,11 @@ export class PropertyMap {
     this.openDetail(id)
   }
 
-  updateResearch(result: PropertyResearch | null): void {
-    if (result === this.research) return
+  updateResearch(result: PropertyResearch | null, enabled = new Set<ResearchKind>(researchKinds)): void {
+    const filterKey = [...enabled].sort().join(',')
+    if (result === this.research && this.researchFilterKey === filterKey) return
     this.research = result
+    this.researchFilterKey = filterKey
     this.researchLayer.clearLayers()
     this.researchRadius = undefined
     this.researchMarker = undefined
@@ -155,6 +167,44 @@ export class PropertyMap {
       title, keyboard: true, zIndexOffset: 2000 })
       .bindPopup(el('div', '', `${title}. Not saved to your pipeline.`))
       .bindTooltip(el('span', '', title), { direction: 'top', offset: [0, -18], className: 'research-tooltip' }).addTo(this.researchLayer)
+    const groups = new Map<string, { point: [number, number]; records: { kind: ResearchKind; record: PublicRecord }[] }>()
+    for (const source of result.area.sources) {
+      if (!source.kind || !enabled.has(source.kind) || source.status !== 'ok') continue
+      for (const record of source.records) {
+        const point = recordCoordinates(record)
+        if (!point) continue
+        const key = point.join(',')
+        const group = groups.get(key) ?? { point, records: [] }
+        group.records.push({ kind: source.kind, record }); groups.set(key, group)
+      }
+    }
+    for (const { point, records } of groups.values()) {
+      const kinds = [...new Set(records.map(item => item.kind))]
+      const symbol = el('span', 'research-record-pin', records.length > 1 ? String(records.length) : researchLabels[kinds[0]].slice(0, 2))
+      symbol.style.setProperty('--pin-color', recordColors[kinds[0]])
+      const dots = el('span', 'record-type-dots')
+      for (const kind of kinds) { const dot = el('i'); dot.style.backgroundColor = recordColors[kind]; dots.append(dot) }
+      symbol.append(dots)
+      const card = () => {
+        const node = el('div', 'record-hover-card')
+        for (const { kind, record } of records) {
+          const item = el('div', 'record-hover-item')
+          item.append(el('strong', '', `${researchLabels[kind]} · ${recordAddress(record)}`))
+          for (const [field, label] of Object.entries(researchFields[kind]).filter(([field]) => !['address', 'street_address', 'location'].includes(field) && record[field] != null).slice(0, 7)) {
+            item.append(el('p', '', `${label}: ${record[field]}`))
+          }
+          node.append(item)
+        }
+        return node
+      }
+      const title = `${kinds.map(kind => researchLabels[kind]).join(', ')}: ${recordAddress(records[0].record)}`
+      const marker = L.marker(point, {
+        icon: L.divIcon({ html: symbol, className: 'safe-marker record-marker', iconSize: [32, 32], iconAnchor: [16, 16] }),
+        title, keyboard: true, zIndexOffset: 500,
+      }).bindTooltip(card, { direction: 'top', className: 'record-tooltip', interactive: true }).bindPopup(card).addTo(this.researchLayer)
+      marker.getElement()?.addEventListener('focus', () => marker.openTooltip())
+      marker.getElement()?.addEventListener('blur', () => marker.closeTooltip())
+    }
   }
 
   focusResearch(reveal = false): void {
@@ -171,7 +221,11 @@ export class PropertyMap {
 
   destroy(): void {
     sessionViewport = { center: this.map.getCenter(), zoom: this.map.getZoom() }
+    this.destroyed = true
+    cancelAnimationFrame(this.layoutFrame)
     this.resize.disconnect()
-    this.map.remove()
+    // Leaflet's pending zoom transition still reads its pane after remove().
+    if (this.map.getContainer().querySelector('.leaflet-zoom-anim')) this.map.once('zoomend', () => this.map.remove())
+    else this.map.remove()
   }
 }

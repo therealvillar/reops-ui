@@ -38,7 +38,8 @@ let filterTag: HTMLSelectElement
 let filterBin: HTMLSelectElement
 let mapLegend: HTMLElement
 let viewTabs: HTMLDivElement
-let welcome: HTMLElement
+let portfolio: HTMLElement
+let showingPortfolio = false
 let research: ResearchWorkspace
 
 function showError(error: unknown): void {
@@ -70,7 +71,8 @@ function updateProperty(property: Property): void {
 
 const context = { bins: () => bins, userId: () => user.id, propertyBins: loadPropertyBins, saved: updateProperty, changed: () => renderContent() }
 const open = (id: string) => openProperty(id, context)
-const add = () => createProperty(context, id => { void open(id) })
+const add = () => createProperty(context, id => { showingPortfolio = true; research.panel.hidden = true; renderContent(); void open(id) }, research?.prefill())
+const showPortfolio = () => { showingPortfolio = true; research.panel.hidden = true; renderContent(); portfolio.focus() }
 const catalogBins = (): Bin[] => {
   const catalog = new Map([...bins, ...[...ownerBins.values()].flat()].map(bin => [bin.id, bin]))
   for (const property of properties) if (!catalog.has(property.binId)) catalog.set(property.binId, {
@@ -147,12 +149,13 @@ function buildShell(): void {
   brand.append(el('span', 'brand-mark', 'R'), el('span', '', 'reops'))
   const sideLabel = el('p', 'side-label', 'YOUR WORKSPACE')
   const nav = el('nav', 'side-nav'); nav.setAttribute('aria-label', 'Workspace')
-  nav.append(button('◈  Properties', () => document.getElementById('workspace')?.focus(), 'nav-link active'),
+  nav.append(button('Property search', () => { showingPortfolio = false; renderContent(); document.getElementById('researchAddress')?.focus() }, 'nav-link active'),
+    button('Existing properties', showPortfolio, 'nav-link'),
     button('◷  Notifications', openNotifications, 'nav-link'),
     button('☷  Pipeline bins', manageBins, 'nav-link'),
     button('◉  Map layers', manageLayers, 'nav-link'))
   const sideFooter = el('div', 'side-footer')
-  sideFooter.append(el('span', 'tiny-stamp', user.stamp), el('strong', '', 'Small steps. Real progress.'), el('p', '', 'A little more context. A clearer next move.'))
+  sideFooter.append(el('span', 'tiny-stamp', user.stamp), el('strong', '', user.name))
   sidebar.append(brand, sideLabel, nav, sideFooter)
 
   const main = el('main', 'main')
@@ -169,17 +172,23 @@ function buildShell(): void {
   const page = el('div', 'page')
   const pageHeader = el('div', 'page-header')
   const heading = el('div')
-  heading.append(el('p', 'eyebrow', 'GOOD PLACES. CLEARER POSSIBILITIES.'), el('h1', '', 'Your property workspace'), el('p', 'page-subtitle', 'Keep the big picture. Move the little things forward.'))
-  const addButton = button('+ Add property', add, 'button primary')
+  heading.append(el('h1', '', 'Property search'), el('p', 'page-subtitle', 'Research an address, add a property, or open your existing records.'))
+  const addButton = button('Add property', add, 'button')
   addButton.dataset.addProperty = ''
   pageHeader.append(heading)
-  research = new ResearchWorkspace(addButton, renderContent, reveal => {
-    mode = 'map'; renderContent()
-    if (reveal) content.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
-    map?.focusResearch(reveal)
+  research = new ResearchWorkspace(addButton, button('Existing properties', showPortfolio, 'button'), {
+    add: prefill => createProperty(context, id => { showingPortfolio = true; research.panel.hidden = true; renderContent(); void open(id) }, prefill),
+    started: () => { showingPortfolio = false; renderContent() },
+    preferences: () => view,
+    saveColumns: async (kind, columns) => {
+      const next = { ...view, researchColumns: { ...view.researchColumns, [kind]: columns } }
+      await api<SavedView>('/view', 'PUT', next); view = next
+    },
+    tiles: () => tileConfig,
   })
-  welcome = el('section', 'welcome-card')
   metrics = el('section', 'metrics'); metrics.setAttribute('aria-label', 'Workspace overview')
+  portfolio = el('section', 'portfolio'); portfolio.tabIndex = -1; portfolio.hidden = true
+  portfolio.append(el('h2', '', 'Existing properties'), metrics)
   const workspace = el('section', 'workspace')
   workspace.id = 'workspace'; workspace.tabIndex = -1
   const toolbar = el('div', 'workspace-toolbar')
@@ -236,9 +245,9 @@ function buildShell(): void {
   }, 'text-button'))
   mapLegend = el('div', 'map-legend')
   workspace.append(toolbar, filters, results, mapLegend, content, status)
-  page.append(pageHeader, research.searchRow, notice, research.panel, welcome, metrics, workspace)
-  const footer = el('footer', 'page-footer', 'Made for the work between the milestones.  ·  Your data, your next move.')
-  main.append(topbar, page, footer)
+  portfolio.append(workspace)
+  page.append(pageHeader, research.searchRow, notice, research.panel, portfolio)
+  main.append(topbar, page)
   app.append(sidebar, main)
   refreshOptions()
 }
@@ -258,25 +267,18 @@ function refreshOptions(): void {
 
 function renderContent(): void {
   if (!metrics) return
+  portfolio.hidden = !showingPortfolio
+  app.classList.toggle('search-first', !showingPortfolio && !research.result)
+  if (!showingPortfolio) { map?.destroy(); map = undefined; return }
   const filtered = filterProperties(properties, view)
   const verified = properties.filter(p => p.verificationStatus === 'verified').length
   const ungeocoded = properties.filter(p => !isMappable(p)).length
-  const nextMilestone = properties.length === 0 ? 'Add your first property' : verified === 0 ? 'Geocode an address' : 'Keep the next step in sight'
-  welcome.replaceChildren()
-  const welcomeText = el('div')
-  welcomeText.append(el('p', 'eyebrow', 'YOUR FIELD GUIDE'), el('h2', '', properties.length ? 'A little progress, a little perspective.' : `Welcome, ${user.name.split(' ')[0]}. Let’s make room for progress.`),
-    el('p', '', properties.length ? 'A geocoded address and a useful note beat a hundred busy edits. Open a dossier to capture both.' : 'Start with one property. Add a complete US address, leave a field note, and plan what comes next.'))
-  const welcomeSteps = el('div', 'welcome-steps')
-  welcomeSteps.append(el('span', `step ${properties.length ? 'done' : ''}`, `${properties.length ? '✓' : '1'} Record started`),
-    el('span', `step ${verified ? 'done' : ''}`, `${verified ? '✓' : '2'} Address geocoded`),
-    button(nextMilestone + ' ↗', properties.length ? () => { void open(properties.find(p => p.verificationStatus !== 'verified')?.id ?? properties[0].id) } : add, 'text-button'))
-  welcome.append(welcomeText, welcomeSteps)
   metrics.replaceChildren()
   for (const [name, value, hint] of [
-    ['Properties', properties.length, 'Places in your workspace'],
+    ['Properties', properties.length, 'Saved records'],
     ['Geocoded addresses', verified, 'Ready for the map'],
     ['Unlocated drafts', ungeocoded, 'Excluded from the map'],
-    ['Pipeline bins', bins.length, 'Your stages, your way'],
+    ['Pipeline bins', bins.length, 'Configured stages'],
   ]) {
     const metric = el('div', 'metric'); metric.append(el('p', 'muted', String(name)), el('strong', '', String(value)), el('small', 'muted', String(hint))); metrics.append(metric)
   }
@@ -289,9 +291,8 @@ function renderContent(): void {
     renderLegend()
     if (!map) { content.replaceChildren(); content.className = 'view-content map-view'; map = new PropertyMap(content, id => { void open(id) }, tileConfig) }
     const pointCount = map.update(filtered, catalogBins(), layers, features, view)
-    map.updateResearch(research.result)
     content.querySelector('.map-empty')?.remove()
-    if (!pointCount && !research.result) {
+    if (!pointCount) {
       const empty = el('div', 'map-empty')
       const hasReferenceLocations = view.layers.some(id => id !== 'properties' && (features.get(id)?.length ?? 0) > 0)
       const hiddenProperties = !propertyLayerVisible(view) && filtered.some(isMappable)
@@ -311,7 +312,7 @@ function renderContent(): void {
     else renderTable(filtered)
     if (!filtered.length) {
       const empty = el('div', 'empty-state')
-      empty.append(el('span', 'empty-symbol', '⌂'), el('h3', '', properties.length ? 'No properties match this view' : 'Your next chapter starts here'),
+      empty.append(el('span', 'empty-symbol', '⌂'), el('h3', '', properties.length ? 'No properties match this view' : 'No saved properties'),
         el('p', 'muted', properties.length ? 'Try another bin, tag, or attribute. Your records are still here.' : 'Add your first property and give it a place in your pipeline.'), button('+ Add property', add, 'button primary'))
       content.append(empty)
     }
@@ -493,7 +494,7 @@ function configureView(): void {
 }
 
 function manageBins(): void {
-  const modal = dialog('Your pipeline, your pace', 'Create meaningful stages. Names and colors carry through the map, table, and board.')
+  const modal = dialog('Pipeline bins', 'Configure stages and their colors for the map, table and board.')
   const list = el('div', 'stack')
   const render = () => {
     list.replaceChildren()
@@ -641,7 +642,7 @@ async function pollNotifications(): Promise<void> {
 }
 
 function openNotifications(): void {
-  const modal = dialog('Your next moves', 'Reminders delivered by the server. Checked every 30 seconds while this workspace is visible.')
+  const modal = dialog('Notifications', 'Server-delivered reminders. Refreshed every 30 seconds while this workspace is visible.')
   modal.body.append(el('p', 'muted', 'These notifications belong to reminders originally created by your account. Editing a collaborator’s reminder does not transfer its notifications. The server checks your current property access before opening any dossier.'))
   const list = el('div', 'stack')
   const render = () => {

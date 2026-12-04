@@ -12,6 +12,7 @@ import { protectOrigin } from '../worker/auth'
 import worker from '../worker/index'
 import type { Env } from '../worker/index'
 import type { AddressCandidate, AIJob, Bin, Detail, Layer, Notification, Property, PropertyArea, PropertyResearch, Reminder, SavedView, User } from '../shared/types'
+import type { Contact } from '../shared/contacts'
 
 let mf: Miniflare, db: D1Database, env: Env
 let runtimeDirectory: string | undefined
@@ -85,15 +86,15 @@ async function upstream(request: Request): Promise<Response> {
     if (/FROM opa_properties_public WHERE (UPPER\(TRIM\(location\)\)|parcel_number=)/.test(sql)) {
       opaCalls.push(sql)
       assert.match(sql, /810 SUSQUEHANNA RD|632042200/)
-      assert.doesNotMatch(sql, /ST_DWithin|owner_1|mailing_address/)
+      assert.doesNotMatch(sql, /ST_DWithin/)
       if (opaMode === 'invalid') return Response.json({ rows: [{ parcel_number: '632042200' }] })
       if (opaMode === 'none') return Response.json({ rows: [] })
       const row = { parcel_number: '632042200', location: '810 SUSQUEHANNA RD', zip_code: '19111-1342', unit: opaMode === 'unit' ? '2' : null,
         market_value: opaMode === 'changed' ? 240000 : 236240, number_of_bedrooms: 3, total_livable_area: 1572,
-        assessment_date: '2026-09-13', owner_1: 'Do not persist this unrequested personal name' }
+        assessment_date: '2026-09-13', owner_1: 'Synthetic Research Owner', mailing_address_1: '1 TEST ST', mailing_city_state: 'PHILADELPHIA PA', mailing_zip: '19107', unrequested_field: 'omit' }
       return Response.json({ rows: opaMode === 'ambiguous' ? [row, { ...row, parcel_number: '632042201' }] : [row] })
     }
-    assert.match(sql, /ST_DWithin.*LIMIT 25$/)
+    assert.match(sql, /(?:ST_DWithin.*|opa_account_num='[A-Za-z0-9-]+'.*)LIMIT 25$/)
     cartoCalls++
     return Response.json({ rows: areaFixture ? [{ id: 1, address: 'Example nearby' }] : [] })
   }
@@ -689,8 +690,8 @@ test('area lookup enforces property access and inputs and fetches public data in
   const area = await api<PropertyArea>(`properties/${located.id}/area?county=philadelphia`, 'POST')
   assert.equal(area.status, 200)
   assert.equal(area.data.county, 'philadelphia')
-  assert.equal(cartoCalls, beforeCalls + 8)
-  assert.equal(area.data.sources.filter(source => source.status === 'ok').length, 8)
+  assert.equal(cartoCalls, beforeCalls + 9)
+  assert.equal(area.data.sources.filter(source => source.status === 'ok').length, 9)
   assert.equal(area.data.sources.some(source => source.status === 'unavailable'), false)
   for (const source of area.data.sources.filter(source => source.status === 'ok')) {
     assert.deepEqual(source.records, [])
@@ -716,7 +717,7 @@ test('area lookup enforces property access and inputs and fetches public data in
     const saved = await db.prepare('SELECT id,user_id FROM area_searches WHERE property_id=? AND user_id=?').bind(located.id, bob.id).first<{ id: string; user_id: string }>()
     assert.ok(saved)
     const rows = await db.prepare('SELECT c.data FROM area_search_records r JOIN area_record_content c ON c.hash=r.content_hash WHERE r.search_id=?').bind(saved.id).all<{ data: string }>()
-    assert.equal(rows.results.length, 8)
+    assert.equal(rows.results.length, 9)
     assert.deepEqual(JSON.parse(rows.results[0].data), { id: 1, address: 'Example nearby' })
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM area_record_content').first<{ count: number }>())?.count, 1)
   } finally {
@@ -751,6 +752,20 @@ test('unsaved research validates identity, origin and address selection without 
   assert.equal((await api('research', 'POST', { ...body, county: 'constructor' })).status, 400)
   assert.equal((await api('research', 'POST', { ...body, addressToken: undefined })).status, 400)
   assert.equal((await api('research', 'POST', { ...body, latitude: 1 })).status, 400)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (input, init) => upstream(new Request(input, init))
+  try {
+    const enabled = await worker.fetch(new Request(`${origin}/api/research`, {
+      method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': tokens.alice, 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify(body),
+    }), { ...env, ACCESS_TEAM_DOMAIN: 'test-team.cloudflareaccess.com', ACCESS_AUD: 'test-audience', APP_ORIGIN: origin,
+      ADDRESS_TOKEN_SECRET: signingSecret, PHILADELPHIA_OPA_ENABLED: 'true' }, {} as ExecutionContext)
+    assert.equal(enabled.status, 200)
+    const data = await enabled.json() as PropertyResearch
+    assert.equal(data.assessment.data?.owner_1, 'Synthetic Research Owner')
+    assert.equal(data.subjectSources?.length, 8)
+    assert.ok(data.subjectSources!.every(source => source.scope === 'subject' && source.status === 'ok'))
+  } finally { globalThis.fetch = originalFetch }
   assert.deepEqual(await counts(), before)
 })
 
@@ -773,7 +788,9 @@ test('unsaved exact assessment reuses permission gates, allowlist and unambiguou
     assert.equal(exact.lookupUrl, disabled.lookupUrl)
     assert.equal(exact.url, disabled.url)
     assert.equal(exact.data?.market_value, 236240)
-    assert.equal(exact.data?.owner_1, undefined)
+    assert.equal(exact.data?.owner_1, 'Synthetic Research Owner')
+    assert.equal(exact.data?.mailing_address_1, '1 TEST ST')
+    assert.equal(exact.data?.unrequested_field, undefined)
     for (const [mode, status] of [['none', 'no_match'], ['ambiguous', 'manual_review'], ['unit', 'manual_review'], ['invalid', 'unavailable']] as const) {
       opaMode = mode
       const result = await researchAssessment(enabled, location)
@@ -781,6 +798,37 @@ test('unsaved exact assessment reuses permission gates, allowlist and unambiguou
       assert.equal(result.data, null)
     }
   } finally { globalThis.fetch = originalFetch; opaMode = 'exact' }
+})
+
+test('property creation atomically saves private contacts, idempotent retries and explicit reuse', async () => {
+  const body = { enteredAddress: 'Contact integration draft', unlocatedDraft: true, binId: bin.id, idempotencyKey: crypto.randomUUID(),
+    contacts: [{ name: 'SYNTHETIC OWNER', mailingAddress: '1 TEST ST, PHILADELPHIA PA 19107', phones: ['215-555-0101'], emails: ['owner@example.test'], relationship: 'owner', notes: 'Review title before outreach.' }] }
+  const created = await api<Property>('properties', 'POST', body)
+  assert.equal(created.status, 201)
+  const original = (await api<Detail>(`properties/${created.data.id}`)).data.contacts!
+  assert.equal(original.length, 1)
+  assert.equal(original[0].phones[0], '215-555-0101')
+  const retry = await api<Property>('properties', 'POST', body)
+  assert.equal(retry.data.id, created.data.id)
+  assert.equal((await api<Detail>(`properties/${created.data.id}`)).data.contacts!.length, 1)
+  const search = { name: 'synthetic owner', mailingAddress: '1 Test St. Philadelphia PA 19107' }
+  const match = await api<Contact[]>('contacts/matches', 'POST', search)
+  assert.deepEqual(match.data.map(contact => contact.id), [original[0].id])
+  assert.deepEqual((await api('contacts/matches', 'POST', search, 'bob')).data, [])
+  assert.equal((await api('contacts/matches', 'POST', { ...search, ownerId: user.id })).status, 400)
+  assert.equal((await api('contacts/matches', 'POST', search, 'alice', { Origin: 'https://evil.example' })).status, 403)
+  const reused = await createProperty('Reuse contact', { contacts: [{ existingId: original[0].id, relationship: 'seller', notes: 'Prior transaction.' }] })
+  assert.equal((await api<Detail>(`properties/${reused.id}`)).data.contacts![0].id, original[0].id)
+  const bob = (await api<User>('me', 'GET', undefined, 'bob')).data
+  await api(`properties/${created.data.id}/members`, 'POST', { userId: bob.id, role: 'editor' })
+  assert.deepEqual((await api<Detail>(`properties/${created.data.id}`, 'GET', undefined, 'bob')).data.contacts, [])
+  const bobBin = (await api<Bin[]>('bins', 'GET', undefined, 'bob')).data[0]
+  const before = await db.prepare('SELECT count(*) AS total FROM properties').first('total')
+  const forbidden = await api('properties', 'POST', { ...body, enteredAddress: 'Other private contact draft', binId: bobBin.id,
+    idempotencyKey: crypto.randomUUID(), contacts: [{ existingId: original[0].id, relationship: 'owner', notes: '' }] }, 'bob')
+  assert.equal(forbidden.status, 404)
+  assert.equal(await db.prepare('SELECT count(*) AS total FROM properties').first('total'), before)
+  await api(`properties/${created.data.id}/members/${encodeURIComponent(bob.id)}`, 'DELETE')
 })
 
 test('safe owner-scoped layer configuration and saved preferences persist server-side', async () => {
@@ -797,10 +845,14 @@ test('safe owner-scoped layer configuration and saved preferences persist server
   assert.equal((await api<Layer[]>('layers', 'GET', undefined, 'bob')).data.length, 1)
   const view = (await api<SavedView>('view')).data
   view.columns = ['name', 'attributes.price']; view.layers = ['properties', created.data.id]
+  view.researchColumns = { permits: ['status', 'permitnumber', 'address'], deeds: ['grantors', 'grantees', 'recording_date'] }
   assert.equal((await api('view', 'PUT', view)).status, 200)
   assert.deepEqual((await api('view')).data, view)
   assert.notDeepEqual((await api('view', 'GET', undefined, 'bob')).data, view)
   assert.equal((await api('view', 'PUT', { ...view, columns: ['secret'] })).status, 400)
+  assert.equal((await api('view', 'PUT', { ...view, researchColumns: { permits: ['owner_id'] } })).status, 400)
+  assert.equal((await api('view', 'PUT', { ...view, researchColumns: { permits: ['status', 'status'] } })).status, 400)
+  assert.equal((await api('view', 'PUT', { ...view, researchColumns: { unknown: [] } })).status, 400)
   assert.equal((await api('view', 'PUT', view, 'bob')).status, 400)
 })
 

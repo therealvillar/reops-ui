@@ -1,4 +1,5 @@
 import type { AIRule, SavedView } from '../shared/types'
+import { researchFields, researchKinds, type ResearchKind } from '../shared/research-data'
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -80,7 +81,18 @@ export const DEFAULT_VIEW: SavedView = {
 }
 export function savedView(value: unknown): SavedView {
   const v = object(value)
-  keys(v, ['columns', 'sorts', 'filters', 'layers'])
+  keys(v, ['columns', 'sorts', 'filters', 'layers', 'researchColumns'])
+  const researchColumns: SavedView['researchColumns'] = {}
+  if (v.researchColumns !== undefined) {
+    const orders = object(v.researchColumns)
+    keys(orders, researchKinds)
+    for (const [kind, order] of Object.entries(orders)) {
+      const source = kind as ResearchKind
+      const columns = strings(order, 'research columns', 30)
+      assert(columns.every(column => Object.hasOwn(researchFields[source], column)), 'Invalid research column')
+      researchColumns[source] = columns
+    }
+  }
   const validField = (f: string) => [...PROPERTY_FIELDS, 'displayAddress', 'createdAt', 'updatedAt', 'creatorStamp', 'creatorName', 'version'].includes(f as never) || /^attributes\.[a-zA-Z][\w -]{0,63}$/.test(f)
   const columns = strings(v.columns, 'columns', 30)
   assert(columns.every(validField), 'Invalid column')
@@ -92,7 +104,7 @@ export function savedView(value: unknown): SavedView {
     return { field, direction: sort.direction as 'asc' | 'desc' }
   })
   const f = object(v.filters); keys(f, ['search', 'binId', 'tag', 'attribute', 'value'])
-  return { columns, sorts, filters: {
+  return { columns, sorts, ...(v.researchColumns === undefined ? {} : { researchColumns }), filters: {
     search: text(f.search, 'search', 500, true), binId: text(f.binId, 'binId', 300, true),
     tag: text(f.tag, 'tag', 100, true), attribute: text(f.attribute, 'attribute', 100, true),
     value: text(f.value, 'value', 2000, true),
