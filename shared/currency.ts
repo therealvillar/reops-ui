@@ -24,7 +24,7 @@ export function formatCurrencyInput(value: string): string {
 
 export function isMoneyField(field: string): boolean {
   const name = field.replace(/^attributes\./, '').replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ').trim().toLowerCase()
-  if (/\b(date|years?|months?|days?|term|status|type|notes?|summary|count|id|account|number|percent|percentage|rate|ratio)\b/.test(name)) return false
+  if (/\b(date|years?|months?|days?|term|status|type|notes?|summary|count|id|account|number|percent|percentage|rate|ratio|address(?:es)?|zip|postal)\b/.test(name)) return false
   return /\b(price|budget|rent|costs?|premium|consideration|arv|tax|taxes|insurance|income|profit|investment|payment|payoff|equity|rehab|repairs)\b/.test(name) ||
     ['market value', 'assessed value', 'land value', 'improvement value', 'taxable land', 'taxable building', 'opa assessment', 'assessment', 'repairs', 'loan amount', 'loan balance'].includes(name)
 }
