@@ -1,6 +1,7 @@
 import { orderedResearchColumns, researchFields, researchLabels, type ResearchKind } from '../shared/research-data'
 import type { AreaSource } from '../shared/types'
 import { announce, button, el, errorMessage } from './dom'
+import { displayMoneyField } from '../shared/currency'
 
 export function researchTable(source: AreaSource, saved: string[] | undefined, save: (kind: ResearchKind, columns: string[]) => Promise<void>): HTMLElement {
   const details = el('details', 'record-source')
@@ -18,7 +19,7 @@ export function researchTable(source: AreaSource, saved: string[] | undefined, s
     head.append(heading)
     for (const record of source.records) {
       const row = el('tr')
-      for (const column of columns) row.append(el('td', '', record[column] == null ? 'Not reported' : String(record[column])))
+      for (const column of columns) row.append(el('td', '', displayMoneyField(record[column], column)))
       body.append(row)
     }
     table.append(head, body); scroller.append(table); details.append(scroller)
@@ -62,7 +63,7 @@ export function researchTable(source: AreaSource, saved: string[] | undefined, s
         const value = record[column]
         const contactNumber = /^ownercontact([12])mailingaddress$/.exec(column)?.[1]
         const display = contactNumber ? [value, record[`ownercontact${contactNumber}city`], record[`ownercontact${contactNumber}state`], record[`ownercontact${contactNumber}zippostalcode`]].filter(Boolean).join(', ')
-          : value == null || value === '' ? 'Not reported' : String(value)
+          : displayMoneyField(value, column)
         row.append(el('td', '', display || 'Not reported'))
       }
       body.append(row)

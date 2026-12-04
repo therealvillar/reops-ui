@@ -4,6 +4,8 @@ import { announce, api, button, dialog, el, errorMessage, input, label, select, 
 import { attributeNamePattern, newPropertyAIRule, validateReminderInstant } from './utils'
 import { contactEditor } from './contacts'
 import type { PropertyPrefill } from './research-prefill'
+import { displayMoneyField, formatCurrency, isMoneyField, parseCurrency } from '../shared/currency'
+import { bindCurrencyInput } from './money-input'
 
 interface DetailContext {
   bins: () => Bin[]
@@ -26,9 +28,10 @@ function stamp(name: string, text: string): HTMLElement {
 
 function attributeEditor(attributes: Property['attributes']): { node: HTMLElement; value: () => Property['attributes'] } {
   const node = el('fieldset', 'attributes-editor')
-  node.append(el('legend', '', 'Custom attributes'))
+  node.append(el('legend', '', 'Custom attributes'), el('p', 'muted', 'Money-named numeric fields accept $100,000 or 100k and save as numbers. Other numeric attributes retain their units.'))
   const rows = el('div')
   const add = (key = '', value: string | number | boolean | null = '') => {
+    if (isMoneyField(key) && typeof value === 'string' && Number.isFinite(parseCurrency(value, true))) value = parseCurrency(value, true)
     const row = el('div', 'attribute-row')
     const keyInput = input('attribute-key', key)
     keyInput.maxLength = 64
@@ -37,15 +40,28 @@ function attributeEditor(attributes: Property['attributes']): { node: HTMLElemen
     keyInput.setAttribute('aria-label', 'Attribute name')
     const kind = select('attribute-type', ['text', 'number', 'boolean', 'date', 'null'].map(v => ({ value: v, label: v })), value === null ? 'null' : typeof value === 'string' ? 'text' : typeof value)
     kind.setAttribute('aria-label', 'Attribute type')
-    const valueInput = input('attribute-value', value === null ? '' : String(value))
+    const valueInput = input('attribute-value', value === null ? '' : typeof value === 'number' && isMoneyField(key) ? formatCurrency(value) : String(value))
     valueInput.setAttribute('aria-label', 'Attribute value')
+    let wasMoney = false
+    const money = () => kind.value === 'number' && isMoneyField(keyInput.value)
+    bindCurrencyInput(valueInput, money, true)
     const configure = () => {
-      valueInput.type = kind.value === 'number' ? 'number' : kind.value === 'date' ? 'date' : 'text'
+      const amount = parseCurrency(valueInput.value, true)
+      if (wasMoney && !money() && Number.isFinite(amount)) valueInput.value = String(amount)
+      valueInput.type = kind.value === 'number' && !money() ? 'number' : kind.value === 'date' ? 'date' : 'text'
       valueInput.step = 'any'
       valueInput.disabled = kind.value === 'null'
-      valueInput.placeholder = kind.value === 'boolean' ? 'true or false' : 'Value'
+      valueInput.placeholder = money() ? '$100,000 or 100k' : kind.value === 'boolean' ? 'true or false' : 'Value'
+      valueInput.classList.toggle('money-input', money())
+      if (money() && Number.isFinite(amount)) valueInput.value = formatCurrency(amount)
+      wasMoney = money()
+      valueInput.dispatchEvent(new Event('input'))
     }
     kind.addEventListener('change', configure)
+    keyInput.addEventListener('change', () => {
+      if (isMoneyField(keyInput.value) && !valueInput.value && kind.value === 'text') kind.value = 'number'
+      configure()
+    })
     configure()
     const remove = button('×', () => row.remove(), 'icon-button')
     remove.setAttribute('aria-label', 'Remove attribute')
@@ -64,9 +80,10 @@ function attributeEditor(attributes: Property['attributes']): { node: HTMLElemen
       if (!key) throw new Error('Give each attribute a name, or remove the empty row.')
       if (!/^[a-zA-Z][\w -]{0,63}$/.test(key) || ['constructor', 'prototype', '__proto__'].includes(key)) throw new Error('Attribute names must start with a letter and use up to 64 letters, numbers, spaces, underscores, or hyphens.')
       if (Object.hasOwn(result, key)) throw new Error(`Attribute “${key}” is listed twice.`)
-      if (kind === 'number' && (!value.trim() || !Number.isFinite(Number(value)))) throw new Error(`Enter a number for ${key}.`)
+      const number = isMoneyField(key) ? parseCurrency(value, true) : Number(value)
+      if (kind === 'number' && (!value.trim() || !Number.isFinite(number))) throw new Error(`Enter a valid ${isMoneyField(key) ? 'dollar amount' : 'number'} for ${key}.`)
       if (kind === 'boolean' && !['true', 'false'].includes(value.toLowerCase())) throw new Error(`Use true or false for ${key}.`)
-      result[key] = kind === 'null' ? null : kind === 'number' ? Number(value) : kind === 'boolean' ? value.toLowerCase() === 'true' : value
+      result[key] = kind === 'null' ? null : kind === 'number' ? number : kind === 'boolean' ? value.toLowerCase() === 'true' : value
     }
     return result
   } }
@@ -389,7 +406,7 @@ function enrichmentSection(id: string, detail: Detail, refresh: () => Promise<vo
   section.append(jobs)
   const attributes = el('dl', 'source-attributes')
   for (const item of detail.sourceAttributes) {
-    attributes.append(el('dt', '', item.key.replace(/([A-Z])/g, ' $1')), el('dd', '', `${item.value ?? 'Not reported'} · ${item.sourceId} · ${dateText(item.observedAt)}`))
+    attributes.append(el('dt', '', item.key.replace(/([A-Z])/g, ' $1')), el('dd', '', `${displayMoneyField(item.value, item.key)} · ${item.sourceId} · ${dateText(item.observedAt)}`))
   }
   if (detail.sourceAttributes.length) section.append(el('h3', '', 'Source-reported attributes'), attributes)
   for (const record of detail.sourceRecords) {

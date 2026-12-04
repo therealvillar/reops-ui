@@ -60,6 +60,6 @@ test('median handles even samples and currency inputs reject non-amounts', () =>
   assert.equal(median([]), null)
   assert.equal(parseCurrency('$300,000'), 300000)
   for (const bad of ['-5', '3e5', 'abc', '']) assert.ok(Number.isNaN(parseCurrency(bad)))
-  assert.equal(formatCurrencyInput('300000'), '300,000')
+  assert.equal(formatCurrencyInput('300000'), '$300,000')
   assert.equal(offerBreakdown(300000, 50000, 30000, 40000)?.at(-1)?.value, 180000)
 })

@@ -5,6 +5,7 @@ import { button, el } from './dom'
 import { filterLayerFeatures, isMappable, propertyLayerVisible } from './utils'
 import { recordAddress, recordCoordinates, researchFields, researchKinds, researchLabels, type ResearchKind } from '../shared/research-data'
 import { groupResearchRecords, mapCardPosition, type ResearchMapGroup, type ResearchMapRecord } from './research-utils'
+import { displayMoneyField } from '../shared/currency'
 
 const recordColors: Record<ResearchKind, string> = {
   assessments: '#c6c6c2', permits: '#80ffea', violations: '#ff9580', licenses: '#8aff80',
@@ -263,7 +264,7 @@ export class PropertyMap {
       const item = el('div', 'record-hover-item')
       item.append(el('strong', '', `${researchLabels[kind]} · ${recordAddress(record)}`))
       for (const [field, label] of Object.entries(researchFields[kind]).filter(([field]) => !['address', 'street_address', 'location'].includes(field) && record[field] != null).slice(0, 7)) {
-        item.append(el('p', '', `${label}: ${record[field]}`))
+        item.append(el('p', '', `${label}: ${displayMoneyField(record[field], field)}`))
       }
       content.append(item)
     }
