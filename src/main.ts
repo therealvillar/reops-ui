@@ -5,7 +5,6 @@ import { createProperty, openProperty } from './detail'
 import { PropertyMap } from './map'
 import { ResearchWorkspace } from './research'
 import { defaultView, displayValue, fieldLabels, fieldValue, filterLayerFeatures, filterProperties, isMappable, layerFilterExclusion, moveProperty, propertyBinChoices, propertyLayerVisible, restoreSavedView, verificationStatusLabel } from './utils'
-import './style.css'
 
 type Mode = 'map' | 'table' | 'board'
 let user: User
@@ -174,7 +173,11 @@ function buildShell(): void {
   const addButton = button('+ Add property', add, 'button primary')
   addButton.dataset.addProperty = ''
   pageHeader.append(heading)
-  research = new ResearchWorkspace(addButton, renderContent, () => { mode = 'map'; renderContent(); map?.focusResearch() })
+  research = new ResearchWorkspace(addButton, renderContent, reveal => {
+    mode = 'map'; renderContent()
+    if (reveal) content.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+    map?.focusResearch(reveal)
+  })
   welcome = el('section', 'welcome-card')
   metrics = el('section', 'metrics'); metrics.setAttribute('aria-label', 'Workspace overview')
   const workspace = el('section', 'workspace')
@@ -667,5 +670,13 @@ function openNotifications(): void {
   render()
   modal.body.append(button('Refresh notifications', async () => { await pollNotifications(); render() }, 'button small'), list)
 }
+document.addEventListener('click', event => {
+  const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a.skip-link') : null
+  const target = link && document.getElementById(link.hash.slice(1))
+  if (!target) return
+  event.preventDefault()
+  target.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  target.focus({ preventScroll: true })
+})
 
 void initialize()

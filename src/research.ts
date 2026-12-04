@@ -1,6 +1,6 @@
 import type { AddressCandidate, PropertyResearch } from '../shared/types'
 import { announce, api, button, el, errorMessage, input, label, select } from './dom'
-import { activityCount, numericStat, offerBudget } from './research-utils'
+import { activityCount, formatCurrencyInput, numericStat, offerBreakdown, parseCurrency, sourceInsights } from './research-utils'
 
 const money = (value: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value)
 const names: Record<string, string> = {
@@ -26,8 +26,9 @@ export class ResearchWorkspace {
   private sequence = 0
   private submit = el('button', 'button primary', 'Research property')
 
-  constructor(addButton: HTMLButtonElement, private changed: () => void, private showMap: () => void) {
+  constructor(addButton: HTMLButtonElement, private changed: () => void, private showMap: (reveal: boolean) => void) {
     this.query.placeholder = 'Enter a full US address to research before you add'
+    this.query.id = 'researchAddress'
     this.query.required = true
     this.query.maxLength = 1000
     this.query.setAttribute('aria-label', 'Property research address')
@@ -98,7 +99,7 @@ export class ResearchWorkspace {
       this.candidates.replaceChildren()
       this.feedback.textContent = 'Research only · no property record created. Census locations are street-interpolated, not rooftop or legal verification.'
       this.render()
-      this.showMap()
+      this.showMap(false)
       announce(`Research loaded for ${candidate.label}. No property record created.`)
     } catch (error) {
       if (request === this.sequence) { this.feedback.textContent = errorMessage(error); announce(this.feedback.textContent) }
@@ -119,26 +120,37 @@ export class ResearchWorkspace {
     const title = el('div')
     title.append(el('h2', '', result.location.normalizedAddress ?? result.enteredAddress), el('p', 'muted', `Entered: ${result.enteredAddress}`))
     const controls = el('div', 'button-row')
-    controls.append(button('Show on map', () => {
-      this.showMap()
-      document.getElementById('workspace')?.scrollIntoView({ block: 'start' })
-    }, 'button small'), button('Clear research', () => {
+    controls.append(button('Show on map ↓', () => this.showMap(true), 'button small primary'), button('Clear research', () => {
       this.sequence++
       this.clear()
       this.feedback.textContent = 'Research cleared. Your saved properties are unchanged.'
     }, 'text-button'))
     header.append(title, controls)
-    const grid = el('div', 'research-grid')
+    const grid = el('div', `research-grid${result.assessment.data ? '' : ' compact-subject'}`)
     grid.append(this.subject(result), this.budget())
     const activity = el('section', 'research-activity')
     const automated = result.area.sources.filter(source => source.status !== 'reference')
     activity.append(el('h3', '', 'Nearby investment & repair signals'),
       el('p', 'muted', `${result.area.county.toUpperCase()} · ${(result.area.radiusMeters / 1609.344).toFixed(2)} mi radius · ${result.area.cutoff ? `${result.area.cutoff.slice(0, 10)} to ${result.area.fetchedAt.slice(0, 10)}` : 'No date window applied'}`),
-      el('p', 'research-limits', 'Counts are returned records, not area totals. Each feed is capped at 25, ordered by distance. Transfers are not verified comparable sales; permits do not prove completed work. Multiple records may describe one property.'))
+      el('p', 'research-limits', 'Counts and summaries describe returned records only, not area totals. Each feed is capped at 25, ordered by distance. Recorded transfer considerations are unverified and not comparable sales; assessments are not appraisals; permits do not prove completed work. Multiple records may describe one property.'))
     const counts = el('div', 'research-counts')
     for (const source of automated) {
-      const item = el('div', `research-count ${source.status === 'unavailable' ? 'source-unavailable' : ''}`)
-      item.append(el('span', '', source.name.replace('Philadelphia ', '')), el('strong', '', activityCount(source)), el('small', '', source.limited ? 'Sample capped · more may exist' : source.status === 'ok' ? 'Returned records' : 'Source unavailable'))
+      const item = el('article', `research-count ${source.status === 'unavailable' ? 'source-unavailable' : ''}`)
+      const head = el('div', 'research-count-head')
+      head.append(el('h4', '', source.name.replace('Philadelphia ', '')), el('strong', '', activityCount(source)))
+      item.append(head, el('small', 'research-count-note', source.limited ? 'Sample capped · more may exist' : source.status === 'ok' ? 'Returned records' : 'Source unavailable'))
+      const insights = sourceInsights(source)
+      if (insights.length) {
+        const list = el('dl', 'research-insights')
+        for (const insight of insights) {
+          const row = el('div')
+          const value = el('dd', '', insight.value)
+          if (insight.note) value.append(el('small', '', insight.note))
+          row.append(el('dt', '', insight.label), value)
+          list.append(row)
+        }
+        item.append(list)
+      }
       counts.append(item)
     }
     if (!automated.length) counts.append(el('p', '', 'No automated feed is enabled for this county. See source permissions and reference links below.'))
@@ -178,8 +190,9 @@ export class ResearchWorkspace {
 
   private subject(result: PropertyResearch): HTMLElement {
     const section = el('section', 'research-subject')
-    section.append(el('h3', '', 'Subject property'), el('p', 'muted', result.assessment.message))
+    section.append(el('h3', '', 'Subject property'))
     if (result.assessment.data) {
+      section.append(el('p', 'muted', result.assessment.message))
       const list = el('dl', 'research-facts')
       for (const [key, name] of Object.entries(names)) {
         const value = result.assessment.data[key]
@@ -190,9 +203,25 @@ export class ResearchWorkspace {
         item.append(el('dt', '', name), el('dd', '', display))
         list.append(item)
       }
-      section.append(list)
-    } else section.append(el('p', 'research-no-value', 'Subject statistics are not available. No value has been inferred from nearby parcels.'))
-    section.append(this.link('Verify Philadelphia OPA source', result.assessment.url))
+      section.append(list, this.link('Verify Philadelphia OPA source', result.assessment.url))
+      return section
+    }
+    const status = el('p', 'research-subject-status')
+    status.append(el('strong', '', result.assessment.status === 'disabled' ? 'Exact record lookup is off' : 'No exact record returned'), el('span', '', result.assessment.message))
+    const facts = el('dl', 'research-facts compact')
+    const { latitude, longitude, addressComponents } = result.location
+    for (const [name, value] of [
+      ['County data', result.area.county[0].toUpperCase() + result.area.county.slice(1)],
+      ['ZIP', addressComponents?.zip ?? 'Not reported'],
+      ['Location', latitude !== null && longitude !== null ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}` : 'Not available'],
+      ['Match type', 'Census street-interpolated'],
+    ] as const) {
+      const item = el('div')
+      item.append(el('dt', '', name), el('dd', '', value))
+      facts.append(item)
+    }
+    section.append(status, facts, el('p', 'muted', 'No subject value is inferred from nearby parcels. Look up the parcel directly before setting resale value.'),
+      this.link('Look up this parcel on Philadelphia OPA ↗', result.assessment.url))
     return section
   }
 
@@ -201,20 +230,44 @@ export class ResearchWorkspace {
     section.append(el('h3', '', 'Offer planning worksheet'), el('p', 'muted', 'Your assumptions, not an automated valuation. Include acquisition, financing, holding and selling costs.'))
     const controls: HTMLInputElement[] = []
     const fields = el('div', 'research-budget-fields')
-    for (const [key, name] of [['resale', 'Expected resale value ($)'], ['repairs', 'Repairs + contingency ($)'], ['costs', 'All other costs ($)'], ['profit', 'Target profit ($)']]) {
-      const control = input(key, '', 'number')
-      control.min = '0'; control.step = 'any'; control.placeholder = 'Enter your estimate'
-      controls.push(control); fields.append(label(name, control))
+    for (const [key, name] of [['resale', 'Expected resale value'], ['repairs', 'Repairs + contingency'], ['costs', 'All other costs'], ['profit', 'Target profit']]) {
+      const control = input(key, '', 'text')
+      control.inputMode = 'decimal'; control.autocomplete = 'off'; control.placeholder = '0'
+      control.addEventListener('blur', () => { control.value = formatCurrencyInput(control.value) })
+      const field = label(name, control)
+      const wrap = el('div', 'currency-input')
+      wrap.append(el('span', '', '$'), control)
+      field.append(wrap)
+      controls.push(control); fields.append(field)
     }
-    const output = el('p', 'research-offer', 'Enter all four assumptions to calculate an offer ceiling.')
-    output.setAttribute('role', 'status')
-    for (const control of controls) control.addEventListener('input', () => {
-      const [value, repairs, costs, profit] = controls.map(node => node.value === '' || !node.validity.valid ? NaN : node.valueAsNumber)
-      const ceiling = offerBudget(value, repairs, costs, profit)
-      output.textContent = ceiling === null ? 'Enter valid, non-negative assumptions; resale value must be above zero.'
-        : ceiling < 0 ? `No positive offer budget: ${money(ceiling)} after costs and profit.` : `Your calculated offer ceiling: ${money(ceiling)}`
-    })
-    section.append(fields, output, el('small', 'muted', 'Resale − repairs − other costs − profit. Not an appraisal, market price, or investment recommendation. Assumptions are not saved.'))
+    const output = el('div', 'research-offer')
+    const headline = el('p', 'offer-headline', 'Enter all four assumptions to calculate an offer ceiling.')
+    headline.setAttribute('role', 'status')
+    const breakdown = el('div')
+    output.append(headline, breakdown)
+    const update = () => {
+      const values = controls.map(node => node.value.trim() === '' ? NaN : parseCurrency(node.value))
+      for (const [index, control] of controls.entries()) control.setAttribute('aria-invalid', String(control.value.trim() !== '' && Number.isNaN(values[index])))
+      const steps = offerBreakdown(values[0], values[1], values[2], values[3])
+      breakdown.replaceChildren()
+      if (!steps) {
+        headline.textContent = values.some(Number.isNaN) && controls.every(node => node.value.trim() !== '')
+          ? 'Use plain dollar amounts (for example 300,000). Resale value must be above zero.'
+          : controls.some(node => node.value.trim() !== '') ? 'Enter all four assumptions; resale value must be above zero.' : 'Enter all four assumptions to calculate an offer ceiling.'
+        return
+      }
+      const ceiling = steps[steps.length - 1].value
+      const table = el('dl', 'offer-breakdown')
+      for (const step of steps) {
+        const row = el('div', step.sign === '=' ? `total${ceiling < 0 ? ' negative' : ''}` : '')
+        row.append(el('dt', '', `${step.sign ? `${step.sign} ` : ''}${step.label}`), el('dd', '', money(step.value)))
+        table.append(row)
+      }
+      headline.textContent = ceiling < 0 ? `No positive offer budget (${money(ceiling)})` : `Offer ceiling: ${money(ceiling)}`
+      breakdown.append(table)
+    }
+    for (const control of controls) { control.addEventListener('input', update); control.addEventListener('blur', update) }
+    section.append(fields, output, el('small', 'muted', 'Not an appraisal, market price, or investment recommendation. Assumptions stay in this browser tab and are not saved.'))
     return section
   }
 }

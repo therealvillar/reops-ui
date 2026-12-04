@@ -16,6 +16,7 @@ export class PropertyMap {
   private researchLayer = L.layerGroup()
   private research: PropertyResearch | null = null
   private researchRadius: L.Circle | undefined
+  private researchMarker: L.Marker | undefined
   private points: Point[] = []
   private pointKey = ''
   private fitted = Boolean(sessionViewport)
@@ -145,20 +146,28 @@ export class PropertyMap {
     this.research = result
     this.researchLayer.clearLayers()
     this.researchRadius = undefined
+    this.researchMarker = undefined
     if (!result || result.location.latitude === null || result.location.longitude === null) return
     const point: [number, number] = [result.location.latitude, result.location.longitude]
     this.researchRadius = L.circle(point, { radius: result.area.radiusMeters, color: '#166b63', weight: 1, fillOpacity: 0.06 }).addTo(this.researchLayer)
     const symbol = el('span', 'research-map-pin', '⌕')
     const title = `Research only: ${result.location.normalizedAddress ?? result.enteredAddress}`
-    L.marker(point, { icon: L.divIcon({ html: symbol, className: 'safe-marker', iconSize: [42, 42], iconAnchor: [21, 21] }),
+    this.researchMarker = L.marker(point, { icon: L.divIcon({ html: symbol, className: 'safe-marker', iconSize: [42, 42], iconAnchor: [21, 21] }),
       title, keyboard: true, zIndexOffset: 2000 })
       .bindPopup(el('div', '', `${title}. Not saved to your pipeline.`))
-      .bindTooltip(el('span', '', title)).addTo(this.researchLayer)
+      .bindTooltip(el('span', '', title), { direction: 'top', offset: [0, -18], className: 'research-tooltip' }).addTo(this.researchLayer)
   }
 
-  focusResearch(): void {
+  focusResearch(reveal = false): void {
     if (!this.researchRadius) return
-    this.map.fitBounds(this.researchRadius.getBounds(), { padding: [36, 36], maxZoom: 16 })
+    this.map.invalidateSize({ pan: false })
+    this.map.fitBounds(this.researchRadius.getBounds(), { padding: [36, 36], maxZoom: 16, animate: false })
+    if (reveal) {
+      this.researchMarker?.openTooltip()
+      const pin = this.researchMarker?.getElement()
+      pin?.classList.remove('research-pulse'); void pin?.offsetWidth; pin?.classList.add('research-pulse')
+      pin?.focus({ preventScroll: true })
+    }
   }
 
   destroy(): void {
