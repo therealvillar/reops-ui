@@ -6,6 +6,7 @@ import { filterLayerFeatures, isMappable, propertyLayerVisible } from './utils'
 import { recordAddress, recordCoordinates, researchFields, researchKinds, researchLabels, type ResearchKind } from '../shared/research-data'
 import { groupResearchRecords, mapCardPosition, type ResearchMapGroup, type ResearchMapRecord } from './research-utils'
 import { displayMoneyField } from '../shared/currency'
+import { stageColors } from '../shared/pipeline'
 
 const recordColors: Record<ResearchKind, string> = {
   assessments: '#c6c6c2', permits: '#80ffea', violations: '#ff9580', licenses: '#8aff80',
@@ -38,7 +39,7 @@ export class PropertyMap {
   private destroyed = false
   private tileStatus = el('div', 'map-status')
 
-  constructor(container: HTMLElement, private openDetail: (id: string) => void, tiles: TileConfig | string) {
+  constructor(container: HTMLElement, private openDetail: (id: string) => void, tiles: TileConfig | string, private preserveViewport = true) {
     const canvas = el('div', 'map-canvas')
     canvas.setAttribute('aria-label', 'Property map. Use plus and minus to zoom; select a marker to open its dossier.')
     container.append(canvas, this.tileStatus)
@@ -82,11 +83,11 @@ export class PropertyMap {
     this.layoutFrame = requestAnimationFrame(() => this.map.invalidateSize({ pan: false }))
   }
 
-  update(properties: Property[], bins: Bin[], layers: Layer[], features: Map<string, LayerFeature[]>, view: SavedView): number {
+  update(properties: Property[], _bins: Bin[], layers: Layer[], features: Map<string, LayerFeature[]>, view: SavedView): number {
     const visible = (propertyLayerVisible(view) ? properties : []).filter(isMappable)
     const points: Point[] = visible.map(p => ({
       id: p.id, label: propertyLabel(p), latitude: p.latitude!, longitude: p.longitude!,
-      color: bins.find(b => b.id === p.binId)?.color ?? '#197e76', propertyId: p.id, layer: 'properties',
+      color: stageColors[p.stage], propertyId: p.id, layer: 'properties',
     }))
     for (const layer of layers.filter(l => l.id !== 'properties' && view.layers.includes(l.id))) {
       for (const feature of filterLayerFeatures(layer, features.get(layer.id) ?? [], view)) {
@@ -170,6 +171,13 @@ export class PropertyMap {
     this.selectedId = id
     this.draw(focusedInMap ? id : undefined)
     this.openDetail(id)
+  }
+
+  highlight(id: string): void {
+    const point = this.points.find(point => point.propertyId === id)
+    this.selectedId = id
+    if (point) this.map.setView([point.latitude, point.longitude], 18, { animate: false })
+    this.draw()
   }
 
   updateResearch(result: PropertyResearch | null, enabled = new Set<ResearchKind>(researchKinds)): void {
@@ -301,7 +309,7 @@ export class PropertyMap {
   }
 
   destroy(): void {
-    sessionViewport = { center: this.map.getCenter(), zoom: this.map.getZoom() }
+    if (this.preserveViewport) sessionViewport = { center: this.map.getCenter(), zoom: this.map.getZoom() }
     this.destroyed = true
     this.closeRecordCard()
     cancelAnimationFrame(this.layoutFrame)

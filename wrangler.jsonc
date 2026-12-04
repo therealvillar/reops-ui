@@ -4,6 +4,12 @@
   "preview_urls": false,
   "main": "worker/index.ts",
   "compatibility_date": "2026-11-02",
+  "limits": { "cpu_ms": 30000 },
+  "r2_buckets": [{
+    "binding": "CONTRACTS",
+    "bucket_name": "reops-contracts",
+    "preview_bucket_name": "reops-contracts-preview"
+  }],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -24,6 +30,7 @@
     "PHILADELPHIA_OPA_ENABLED": "true"
   },
   "previews": {
+    "r2_buckets": [{ "binding": "CONTRACTS", "bucket_name": "reops-contracts-preview" }],
     "vars": {
       "PREVIEW_WORKER_HOSTNAME": "reops-ui.anthonyrvillar.workers.dev",
       "ACCESS_TEAM_DOMAIN": "anthonyvillar.cloudflareaccess.com",
@@ -38,6 +45,7 @@
   },
   "env": {
     "preview": {
+      "r2_buckets": [{ "binding": "CONTRACTS", "bucket_name": "reops-contracts-preview" }],
       "vars": {
         "APP_ORIGIN": "https://reops-ui-preview.anthonyrvillar.workers.dev",
         "ACCESS_TEAM_DOMAIN": "anthonyvillar.cloudflareaccess.com",

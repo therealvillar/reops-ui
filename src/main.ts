@@ -1,10 +1,13 @@
-import type { Bin, Layer, LayerFeature, Notification, Property, SavedView, TileConfig, TileUnavailable, User } from '../shared/types'
+import type { Bin, Dashboard, Layer, LayerFeature, Notification, Property, SavedView, TileConfig, TileUnavailable, User } from '../shared/types'
+import { isPipelineStage, pipelineStages, stageColors, type PipelineStage } from '../shared/pipeline'
+import { isMoneyField } from '../shared/currency'
 import { propertyLabel } from '../shared/property'
 import { announce, api, ApiError, button, dialog, el, errorMessage, input, label, select, submitForm } from './dom'
 import { createProperty, openProperty } from './detail'
 import { PropertyMap } from './map'
 import { ResearchWorkspace } from './research'
-import { defaultView, displayValue, fieldLabels, fieldValue, filterLayerFeatures, filterProperties, isMappable, layerFilterExclusion, moveProperty, propertyBinChoices, propertyLayerVisible, restoreSavedView, verificationStatusLabel } from './utils'
+import { defaultView, displayValue, fieldLabels, fieldValue, filterLayerFeatures, filterProperties, isMappable, layerFilterExclusion, propertyLayerVisible, restoreSavedView, verificationStatusLabel } from './utils'
+import { dashboardOverview, kanban, openNextSteps, refreshKanbanTasks, saveStage, stageBadge } from './pipeline'
 
 type Mode = 'map' | 'table' | 'board'
 let user: User
@@ -13,7 +16,9 @@ let bins: Bin[] = []
 let layers: Layer[] = []
 let notifications: Notification[] = []
 let view: SavedView = structuredClone(defaultView)
-let mode: Mode = 'map'
+let mode: Mode = 'board'
+let dashboard: Dashboard
+let selectedPropertyId: string | undefined
 let map: PropertyMap | undefined
 let tileConfig: TileConfig | string = 'MapTiler is not configured'
 const features = new Map<string, LayerFeature[]>()
@@ -35,11 +40,10 @@ let resultLabel: HTMLElement
 let metrics: HTMLElement
 let filterAttribute: HTMLSelectElement
 let filterTag: HTMLSelectElement
-let filterBin: HTMLSelectElement
+let filterStage: HTMLSelectElement
 let mapLegend: HTMLElement
 let viewTabs: HTMLDivElement
 let portfolio: HTMLElement
-let showingPortfolio = false
 let research: ResearchWorkspace
 
 function showError(error: unknown): void {
@@ -51,9 +55,10 @@ function showError(error: unknown): void {
 }
 
 function openProfile(): void {
-  const modal = dialog('Your workspace identity', 'Share your stable ID only with a property owner you want to collaborate with.')
+  const modal = dialog('Account', 'Share your stable ID only with a property owner you want to collaborate with.')
   const identity = input('userId', user.id); identity.readOnly = true
-  modal.body.append(el('h3', '', user.name), label('Stable user ID', identity, 'This exact, case-sensitive ID is registered when you sign in. Owners can grant viewer or editor access to individual properties.'),
+  const name = el('h3'); name.textContent = user.name
+  modal.body.append(name, label('Stable user ID', identity, 'This exact, case-sensitive ID is registered when you sign in. Owners can grant viewer or editor access to individual properties.'),
     button('Copy user ID', async () => {
       try { await navigator.clipboard.writeText(user.id); announce('Stable user ID copied.'); feedback.textContent = 'Copied to clipboard.' }
       catch { identity.focus(); identity.select(); feedback.textContent = 'Clipboard unavailable. The ID is selected; press Ctrl+C or Command+C to copy.' }
@@ -69,10 +74,18 @@ function updateProperty(property: Property): void {
   renderContent()
 }
 
-const context = { bins: () => bins, userId: () => user.id, propertyBins: loadPropertyBins, saved: updateProperty, changed: () => renderContent() }
-const open = (id: string) => openProperty(id, context)
-const add = () => createProperty(context, id => { showingPortfolio = true; research.panel.hidden = true; renderContent(); void open(id) }, research?.prefill())
-const showPortfolio = () => { showingPortfolio = true; research.panel.hidden = true; renderContent(); portfolio.focus() }
+async function refreshDashboard(): Promise<void> {
+  dashboard = await api<Dashboard>('/dashboard')
+  renderContent()
+}
+const context = { bins: () => bins, userId: () => user.id, propertyBins: loadPropertyBins, saved: updateProperty, changed: () => { void refreshDashboard().catch(showError) } }
+const open = async (id: string, targetStage?: PipelineStage, message?: string) => {
+  selectedPropertyId = id; map?.highlight(id); renderContent()
+  await openNextSteps(id, { userId: user.id, properties: () => properties, dashboard: () => dashboard,
+    tiles: tileConfig, saved: updateProperty, refresh: refreshDashboard, details: id => openProperty(id, context), select: open }, targetStage, message)
+}
+const add = () => createProperty(context, id => { research.panel.hidden = true; renderContent(); void open(id) }, research?.prefill())
+const showPortfolio = () => { renderContent(); portfolio.scrollIntoView({ block: 'start' }); portfolio.focus({ preventScroll: true }) }
 const catalogBins = (): Bin[] => {
   const catalog = new Map([...bins, ...[...ownerBins.values()].flat()].map(bin => [bin.id, bin]))
   for (const property of properties) if (!catalog.has(property.binId)) catalog.set(property.binId, {
@@ -81,11 +94,6 @@ const catalogBins = (): Bin[] => {
   return [...catalog.values()].sort((a, b) => a.position - b.position)
 }
 const binName = (bin: Bin) => bins.some(b => b.id === bin.id) ? bin.name : `${bin.name} · shared`
-const binOptions = () => catalogBins().map(b => ({ value: b.id, label: binName(b) }))
-const recordBins = (property: Property): Bin[] => {
-  const choices = propertyBinChoices(property, user.id, bins, ownerBins.get(property.creatorId))
-  return choices.length ? choices : catalogBins().filter(b => b.id === property.binId)
-}
 const attributeNames = () => [...new Set([...properties.flatMap(p => Object.keys(p.attributes)), ...layers.flatMap(l => l.filterableAttributes)])].sort()
 const availableFields = () => [...Object.keys(fieldLabels), ...attributeNames().map(a => `attributes.${a}`)]
 const fieldName = (field: string) => field.startsWith('attributes.') ? field.slice(11) : fieldLabels[field] ?? field
@@ -113,9 +121,9 @@ async function initialize(): Promise<void> {
   app.replaceChildren(el('div', 'boot-screen', 'Opening your property workspace…'))
   try {
     const result = await Promise.all([
-      api<User>('/me'), api<Property[]>('/properties'), api<Bin[]>('/bins'), api<Layer[]>('/layers'),
+      api<User>('/me'), api<Property[]>('/properties'), api<Bin[]>('/bins'), api<Layer[]>('/layers'), api<Dashboard>('/dashboard'),
     ])
-    ;[user, properties, bins, layers] = result
+    ;[user, properties, bins, layers, dashboard] = result
     bins.sort((a, b) => a.position - b.position)
     let savedError: unknown
     try {
@@ -147,7 +155,6 @@ function buildShell(): void {
   const sidebar = el('aside', 'sidebar')
   const brand = el('a', 'brand'); brand.href = '/'
   brand.append(el('span', 'brand-mark', 'R'), el('span', '', 'reops'))
-  const sideLabel = el('p', 'side-label', 'YOUR WORKSPACE')
   const nav = el('nav', 'side-nav'); nav.setAttribute('aria-label', 'Workspace')
   nav.id = 'workspace-navigation'
   const menu = button('Menu', () => {
@@ -160,37 +167,39 @@ function buildShell(): void {
   sidebar.addEventListener('keydown', event => {
     if (event.key === 'Escape' && sidebar.classList.contains('menu-open')) { closeMenu(); menu.focus(); event.stopPropagation() }
   })
-  nav.append(button('Property search', () => { showingPortfolio = false; if (research.result) research.panel.hidden = false; renderContent(); document.getElementById('researchAddress')?.focus() }, 'nav-link active'),
+  nav.append(button('Property Search', () => { if (research.result) research.panel.hidden = false; renderContent(); document.getElementById('researchAddress')?.focus() }, 'nav-link active'),
     button('Existing properties', showPortfolio, 'nav-link'),
     button('◷  Notifications', openNotifications, 'nav-link'),
-    button('☷  Pipeline bins', manageBins, 'nav-link'),
     button('◉  Map layers', manageLayers, 'nav-link'))
   const sideFooter = el('div', 'side-footer')
-  sideFooter.append(el('span', 'tiny-stamp', user.stamp), el('strong', '', user.name))
-  sidebar.append(brand, menu, sideLabel, nav, sideFooter)
+  const initials = user.name.split('@')[0].split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase()
+  const footerName = el('strong', 'identity-name', user.name); footerName.title = user.name
+  sideFooter.append(el('span', 'avatar', initials), footerName)
+  sidebar.append(brand, menu, nav, sideFooter)
 
   const main = el('main', 'main')
   const topbar = el('header', 'topbar')
-  const breadcrumb = el('p', 'breadcrumb', 'Workspace  /  Properties')
+  const breadcrumb = el('p', 'breadcrumb', 'Property Dashboard')
   const controls = el('div', 'account-controls')
   notificationButton = button('Notifications', openNotifications, 'button quiet')
   notificationButton.setAttribute('aria-label', 'Notifications')
   const account = button('', openProfile, 'account profile-button')
   account.setAttribute('aria-label', `Open profile for ${user.name}`)
-  account.append(el('span', 'avatar', user.stamp), el('span', '', user.name))
+  const accountName = el('span', 'identity-name', user.name); accountName.title = user.name
+  account.append(el('span', 'avatar', initials), accountName)
   controls.append(notificationButton, account)
   topbar.append(breadcrumb, controls)
   const page = el('div', 'page')
   const pageHeader = el('div', 'page-header')
   const heading = el('div')
-  heading.append(el('h1', '', 'Property search'), el('p', 'page-subtitle', 'Research an address, add a property, or open your existing records.'))
+  heading.append(el('h1', '', 'Property Search'), el('p', 'page-subtitle', 'Research an address or add a property to your pipeline.'))
   const addButton = button('Add property', add, 'button')
   addButton.dataset.addProperty = ''
   pageHeader.append(heading)
   let columnSave = Promise.resolve()
   research = new ResearchWorkspace(addButton, button('Existing properties', showPortfolio, 'button'), {
-    add: prefill => createProperty(context, id => { showingPortfolio = true; research.panel.hidden = true; renderContent(); void open(id) }, prefill),
-    started: () => { showingPortfolio = false; renderContent() },
+    add: prefill => createProperty(context, id => { research.panel.hidden = true; renderContent(); void open(id) }, prefill),
+    started: () => renderContent(),
     preferences: () => view,
     saveColumns: (kind, columns) => {
       const save = columnSave.catch(() => {}).then(async () => {
@@ -202,26 +211,26 @@ function buildShell(): void {
     },
     tiles: () => tileConfig,
   })
-  metrics = el('section', 'metrics'); metrics.setAttribute('aria-label', 'Workspace overview')
-  portfolio = el('section', 'portfolio'); portfolio.tabIndex = -1; portfolio.hidden = true
+  metrics = el('section', 'dashboard-summary'); metrics.setAttribute('aria-label', 'Property Management Overview')
+  portfolio = el('section', 'portfolio'); portfolio.tabIndex = -1
   document.querySelector<HTMLAnchorElement>('a.skip-link[href="#workspace"]')?.addEventListener('click', showPortfolio)
-  portfolio.append(el('h2', '', 'Existing properties'), metrics)
+  portfolio.append(el('h2', '', 'Property Management'), el('p', 'muted', 'Follow up, track contracts, and move properties toward closing.'), metrics, el('h2', 'pipeline-title', 'Property Pipeline'))
   const workspace = el('section', 'workspace')
   workspace.id = 'workspace'; workspace.tabIndex = -1
   const toolbar = el('div', 'workspace-toolbar')
   viewTabs = el('div', 'view-tabs'); viewTabs.setAttribute('role', 'group'); viewTabs.setAttribute('aria-label', 'Property view')
-  for (const [key, text] of [['map', '◉ Map'], ['table', '☷ Table'], ['board', '▥ Board']] as const) {
+  for (const [key, text] of [['board', 'Kanban'], ['map', 'Map'], ['table', 'Table']] as const) {
     const tab = button(text, () => { mode = key; renderContent() }, 'view-tab')
     tab.dataset.mode = key; tab.setAttribute('aria-pressed', String(mode === key)); viewTabs.append(tab)
   }
   const tools = el('div', 'button-row')
-  tools.append(button('Columns & sorting', configureView, 'button small'), button('Manage bins', manageBins, 'button small'),
+  tools.append(button('Columns & Sorting', configureView, 'button small'),
     button('Save view', async () => {
       const saveButton = tools.querySelector<HTMLButtonElement>('[data-save-view]')!
       saveButton.disabled = true; saveButton.textContent = 'Saving…'
       try { await api<SavedView>('/view', 'PUT', view); announce('View saved to your account.'); status.textContent = 'View saved to your account.' }
       catch (error) { showError(error) }
-      finally { saveButton.disabled = false; saveButton.textContent = 'Save view' }
+      finally { saveButton.disabled = false; saveButton.textContent = 'Save View' }
     }, 'button small'))
   tools.lastElementChild!.setAttribute('data-save-view', '')
   toolbar.append(viewTabs, tools)
@@ -233,16 +242,17 @@ function buildShell(): void {
     clearTimeout(debounce)
     debounce = setTimeout(() => { view.filters.search = search.value; renderContent() }, 160)
   })
-  filterBin = select('filterBin', [{ value: '', label: 'All bins' }, ...binOptions()], view.filters.binId)
-  filterBin.setAttribute('aria-label', 'Filter by bin')
+  filterStage = select('filterStage', [{ value: '', label: 'All Stages' }, ...pipelineStages.map(stage => ({ value: stage, label: stage }))], view.filters.stage)
+  filterStage.setAttribute('aria-label', 'Filter by stage')
   filterTag = select('filterTag', [], view.filters.tag); filterTag.setAttribute('aria-label', 'Filter by tag')
   filterAttribute = select('filterAttribute', [], view.filters.attribute); filterAttribute.setAttribute('aria-label', 'Filter by attribute')
   const attrValue = input('attributeValue', view.filters.value); attrValue.placeholder = 'Value, e.g. >= 1000'; attrValue.setAttribute('aria-label', 'Attribute value or comparison')
-  for (const [control, key] of [[filterBin, 'binId'], [filterTag, 'tag'], [filterAttribute, 'attribute']] as const) {
+  filterStage.addEventListener('change', () => { if (filterStage.value === '' || isPipelineStage(filterStage.value)) { view.filters.stage = filterStage.value; renderContent() } })
+  for (const [control, key] of [[filterTag, 'tag'], [filterAttribute, 'attribute']] as const) {
     control.addEventListener('change', () => { view.filters[key] = control.value; renderContent() })
   }
   attrValue.addEventListener('input', () => { view.filters.value = attrValue.value; renderContent() })
-  filters.append(search, filterBin, filterTag, filterAttribute, attrValue, button('Reset', () => {
+  filters.append(search, filterStage, filterTag, filterAttribute, attrValue, button('Reset', () => {
     clearTimeout(debounce); view.filters = structuredClone(defaultView.filters)
     search.value = ''; attrValue.value = ''; refreshOptions(); renderContent()
   }, 'text-button'))
@@ -251,7 +261,8 @@ function buildShell(): void {
   results.append(resultLabel, button('↻ Refresh', async () => {
     status.textContent = 'Refreshing properties…'
     try {
-      const [nextProperties, nextBins, nextLayers] = await Promise.all([api<Property[]>('/properties'), api<Bin[]>('/bins'), api<Layer[]>('/layers')])
+      const [nextProperties, nextBins, nextLayers, nextDashboard] = await Promise.all([api<Property[]>('/properties'), api<Bin[]>('/bins'), api<Layer[]>('/layers'), api<Dashboard>('/dashboard')])
+      dashboard = nextDashboard
       properties = nextProperties; bins = nextBins.sort((a, b) => a.position - b.position); layers = nextLayers
       ownerBins.clear()
       features.clear(); refreshOptions(); renderContent()
@@ -263,7 +274,10 @@ function buildShell(): void {
   mapLegend = el('div', 'map-legend')
   workspace.append(toolbar, filters, results, mapLegend, content, status)
   portfolio.append(workspace)
-  page.append(pageHeader, research.searchRow, notice, research.panel, portfolio)
+  const searchSection = el('section', 'property-search-section')
+  searchSection.setAttribute('aria-label', 'Property Search')
+  searchSection.append(pageHeader, research.searchRow, research.panel)
+  page.append(notice, searchSection, portfolio)
   main.append(topbar, page)
   app.append(sidebar, main)
   refreshOptions()
@@ -277,27 +291,16 @@ function refreshOptions(): void {
     if (current && !options.some(o => o.value === current)) { const option = el('option', '', current); option.value = current; control.append(option) }
     control.value = current
   }
-  replaceOptions(filterBin, [{ value: '', label: 'All bins' }, ...binOptions()], view.filters.binId)
-  replaceOptions(filterTag, [{ value: '', label: 'All tags' }, ...[...new Set(properties.flatMap(p => p.tags))].sort().map(t => ({ value: t, label: t }))], view.filters.tag)
-  replaceOptions(filterAttribute, [{ value: '', label: 'Any attribute' }, ...attributeNames().map(a => ({ value: a, label: a }))], view.filters.attribute)
+  filterStage.value = view.filters.stage ?? ''
+  replaceOptions(filterTag, [{ value: '', label: 'All Tags' }, ...[...new Set(properties.flatMap(p => p.tags))].sort().map(t => ({ value: t, label: t }))], view.filters.tag)
+  replaceOptions(filterAttribute, [{ value: '', label: 'Any Attribute' }, ...attributeNames().map(a => ({ value: a, label: a }))], view.filters.attribute)
 }
 
 function renderContent(): void {
   if (!metrics) return
-  portfolio.hidden = !showingPortfolio
-  if (!showingPortfolio) { map?.destroy(); map = undefined; return }
   const filtered = filterProperties(properties, view)
-  const verified = properties.filter(p => p.verificationStatus === 'verified').length
-  const ungeocoded = properties.filter(p => !isMappable(p)).length
-  metrics.replaceChildren()
-  for (const [name, value, hint] of [
-    ['Properties', properties.length, 'Saved records'],
-    ['Geocoded addresses', verified, 'Ready for the map'],
-    ['Unlocated drafts', ungeocoded, 'Excluded from the map'],
-    ['Pipeline bins', bins.length, 'Configured stages'],
-  ]) {
-    const metric = el('div', 'metric'); metric.append(el('p', 'muted', String(name)), el('strong', '', String(value)), el('small', 'muted', String(hint))); metrics.append(metric)
-  }
+  metrics.replaceChildren(dashboardOverview(properties, dashboard, open))
+  refreshKanbanTasks(content, dashboard)
   resultLabel.textContent = `${filtered.length} of ${properties.length} properties${mode === 'map' ? ` · ${filtered.filter(p => !isMappable(p)).length} unlocated drafts hidden from map` : ''}`
   for (const tab of viewTabs.querySelectorAll<HTMLButtonElement>('button')) {
     tab.classList.toggle('selected', tab.dataset.mode === mode); tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode))
@@ -324,12 +327,12 @@ function renderContent(): void {
   } else {
     map?.destroy(); map = undefined
     content.replaceChildren(); content.className = `view-content ${mode}-view`
-    if (mode === 'board') renderBoard(filtered)
+    if (mode === 'board') content.append(kanban(filtered, dashboard, selectedPropertyId, moving, open, changeStage))
     else renderTable(filtered)
     if (!filtered.length) {
       const empty = el('div', 'empty-state')
       empty.append(el('span', 'empty-symbol', '⌂'), el('h3', '', properties.length ? 'No properties match this view' : 'No saved properties'),
-        el('p', 'muted', properties.length ? 'Try another bin, tag, or attribute. Your records are still here.' : 'Add your first property and give it a place in your pipeline.'), button('+ Add property', add, 'button primary'))
+        el('p', 'muted', properties.length ? 'Try another stage, tag, or attribute. Your records are still here.' : 'Add your first property and schedule its next follow-up.'), button('+ Add property', add, 'button primary'))
       content.append(empty)
     }
   }
@@ -362,12 +365,14 @@ function renderTable(records: Property[]): void {
     const tr = el('tr'); tr.addEventListener('click', event => { if (!(event.target as HTMLElement).closest('button,a,input,select')) void open(property.id) })
     for (const field of columns) {
       const td = el('td')
+      if (isMoneyField(field)) td.classList.add('money-cell')
       const matchingBin = catalogBins().find(b => b.id === property.binId)
       const value = field === 'binId' ? matchingBin ? binName(matchingBin) : property.binId : fieldValue(property, field)
       if (field === 'name' || field === 'displayAddress') {
         const openName = button(propertyLabel(property), () => open(property.id), 'property-name'); openName.dataset.propertyId = property.id; td.append(openName)
       }
       else if (field === 'verificationStatus') td.append(el('span', `badge ${property.verificationStatus}`, verificationStatusLabel(property.verificationStatus)))
+      else if (field === 'stage') td.append(stageBadge(property.stage))
       else if (field === 'binId') {
         const chip = el('span', 'bin-chip', displayValue(value)); chip.style.setProperty('--bin-color', matchingBin?.color ?? '#197e76'); td.append(chip)
       } else if (field === 'tags') for (const tag of property.tags) td.append(el('span', 'tag', tag))
@@ -384,73 +389,30 @@ function renderTable(records: Property[]): void {
   table.append(caption, head, body); scroller.append(table); content.append(scroller)
 }
 
-function renderBoard(records: Property[]): void {
-  const board = el('div', 'board')
-  for (const bin of catalogBins()) {
-    const column = el('section', 'board-column'); column.style.setProperty('--bin-color', bin.color)
-    const heading = el('header', 'board-heading')
-    const inBin = records.filter(p => p.binId === bin.id)
-    heading.append(el('h3', '', binName(bin)), el('span', 'count', String(inBin.length)))
-    column.append(heading)
-    column.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('application/x-reops-property')) { event.preventDefault(); column.classList.add('drag-over'); event.dataTransfer.dropEffect = 'move' } })
-    column.addEventListener('dragleave', event => { if (!column.contains(event.relatedTarget as Node | null)) column.classList.remove('drag-over') })
-    column.addEventListener('drop', event => {
-      event.preventDefault(); column.classList.remove('drag-over')
-      const id = event.dataTransfer?.getData('application/x-reops-property')
-      if (id) void changeBin(id, bin.id)
-    })
-    if (!inBin.length) column.append(el('p', 'board-empty', 'Room for a next possibility. Drop a property here or choose this bin in its card.'))
-    for (const property of inBin) {
-      const card = el('article', 'board-card'); card.draggable = !moving.has(property.id)
-      card.addEventListener('dragstart', event => { event.dataTransfer?.setData('application/x-reops-property', property.id); if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move' })
-      card.addEventListener('dragend', () => board.querySelectorAll('.drag-over').forEach(c => c.classList.remove('drag-over')))
-      const cardHeader = el('div', 'card-top')
-      cardHeader.append(el('span', 'eyebrow', 'PROPERTY'), el('span', 'drag-handle', '⠿'))
-      const openName = button(propertyLabel(property), () => open(property.id), 'property-name'); openName.dataset.propertyId = property.id
-      card.append(cardHeader, openName, ...(property.normalizedAddress && property.normalizedAddress !== property.enteredAddress ? [el('p', 'muted card-address', `Entered: ${property.enteredAddress}`)] : []))
-      const tags = el('div', 'tags'); property.tags.forEach(tag => tags.append(el('span', 'tag', tag)))
-      const foot = el('div', 'card-foot')
-      const stamp = el('span', 'stamp small-stamp', property.creatorStamp); stamp.title = property.creatorName
-      foot.append(stamp, el('span', `badge ${property.verificationStatus}`, verificationStatusLabel(property.verificationStatus)))
-      const move = select('moveBin', recordBins(property).map(b => ({ value: b.id, label: b.name })), property.binId); move.disabled = moving.has(property.id)
-      move.dataset.propertyId = property.id
-      move.setAttribute('aria-label', `Move ${propertyLabel(property)} to bin`)
-      move.addEventListener('change', () => { void changeBin(property.id, move.value) })
-      card.append(tags, foot, label(moving.has(property.id) ? 'Moving…' : 'Move to bin', move))
-      column.append(card)
-    }
-    board.append(column)
-  }
-  content.append(board)
-}
-
-async function changeBin(id: string, binId: string): Promise<void> {
+async function changeStage(id: string, stage: PipelineStage): Promise<void> {
   const original = properties.find(p => p.id === id)
-  if (!original || original.binId === binId || moving.has(id)) return
+  if (!original || original.stage === stage || moving.has(id)) return
   const keyboardMove = document.activeElement instanceof HTMLSelectElement && document.activeElement.dataset.propertyId === id
-  if (!recordBins(original).some(b => b.id === binId)) {
-    showError(new Error('Choose a bin belonging to this property’s owner. Shared records cannot move into your private bins.'))
-    return
-  }
-  moving.add(id); properties = moveProperty(properties, id, binId); renderContent()
-  announce(`Moving ${propertyLabel(original)} to ${recordBins(original).find(b => b.id === binId)!.name}.`)
+  moving.add(id); renderContent()
+  announce(`Moving ${propertyLabel(original)} to ${stage}.`)
   try {
-    const updated = await api<Property>(`/properties/${encodeURIComponent(id)}`, 'PATCH', { version: original.version, binId })
-    const index = properties.findIndex(p => p.id === id); if (index >= 0) properties[index] = updated
-    announce(`${propertyLabel(original)} moved. All other record details preserved.`)
+    updateProperty(await saveStage(original, stage))
+    await refreshDashboard()
+    announce(`${propertyLabel(original)} moved to ${stage}.`)
   } catch (error) {
-    const index = properties.findIndex(p => p.id === id); if (index >= 0) properties[index] = original
-    showError(error)
-    // A conflict needs the latest version before the next move can safely succeed.
-    try {
-      const detail = await api<{ property: Property }>(`/properties/${encodeURIComponent(id)}`)
-      const index = properties.findIndex(p => p.id === id); if (index >= 0) properties[index] = detail.property
-    } catch { /* Keep the known record intact if the connection is unavailable. */ }
+    if (error instanceof ApiError && error.status === 422 && stage === 'Contracted') await open(id, stage, error.message)
+    else {
+      showError(error)
+      if (error instanceof ApiError && error.status === 409) {
+        try { updateProperty((await api<{ property: Property }>(`/properties/${encodeURIComponent(id)}`)).property) }
+        catch (refreshError) { showError(new Error(`${errorMessage(error)} Refresh also failed: ${errorMessage(refreshError)}`)) }
+      }
+    }
   } finally {
     moving.delete(id); renderContent()
     if (keyboardMove && document.activeElement === document.body) {
-      (document.querySelector<HTMLSelectElement>(`select[name="moveBin"][data-property-id="${CSS.escape(id)}"]`)
-        ?? document.querySelector<HTMLElement>('[aria-label="Filter by bin"]'))?.focus()
+      (document.querySelector<HTMLSelectElement>(`select[name="moveStage"][data-property-id="${CSS.escape(id)}"]`)
+        ?? document.querySelector<HTMLElement>('[aria-label="Filter by stage"]'))?.focus()
     }
   }
 }
@@ -509,49 +471,17 @@ function configureView(): void {
     }, 'button primary'))
 }
 
-function manageBins(): void {
-  const modal = dialog('Pipeline bins', 'Configure stages and their colors for the map, table and board.')
-  const list = el('div', 'stack')
-  const render = () => {
-    list.replaceChildren()
-    for (const bin of bins) {
-      const form = el('form', 'bin-form')
-      const name = input('name', bin.name); name.required = true; name.maxLength = 100
-      const color = input('color', bin.color, 'color')
-      const position = input('position', String(bin.position), 'number'); position.min = '0'; position.step = '1'; position.required = true
-      form.append(label('Bin name', name), label('Color', color), label('Order', position))
-      submitForm(form, 'Save bin', async () => {
-        await api<Bin>(`/bins/${encodeURIComponent(bin.id)}`, 'PATCH', { name: name.value.trim(), color: color.value, position: Number(position.value) })
-        bins = (await api<Bin[]>('/bins')).sort((a, b) => a.position - b.position)
-        refreshOptions(); renderContent(); render(); announce('Bin saved.')
-      })
-      list.append(form)
-    }
-  }
-  render()
-  const create = el('form', 'stack')
-  const name = input('name'); name.required = true; name.placeholder = 'e.g. Exploring'; name.maxLength = 100
-  const color = input('color', '#197e76', 'color')
-  create.append(el('h3', '', 'Add a stage'), label('New bin name', name), label('Bin color', color))
-  submitForm(create, 'Create bin', async () => {
-    const bin = await api<Bin>('/bins', 'POST', { name: name.value.trim(), color: color.value })
-    bins.push(bin); bins.sort((a, b) => a.position - b.position); refreshOptions(); renderContent(); render()
-    name.value = ''; announce('Pipeline bin created.')
-  })
-  modal.body.append(list, create)
-}
-
 function renderLegend(): void {
   mapLegend.replaceChildren()
   const propertyLegend = el('div', 'legend-bins')
-  propertyLegend.append(el('strong', '', 'Property bins'))
-  for (const bin of catalogBins()) {
-    const item = el('span', 'legend-item'); const dot = el('span', 'legend-dot'); dot.style.backgroundColor = bin.color
-    item.append(dot, el('span', '', binName(bin))); propertyLegend.append(item)
+  propertyLegend.append(el('strong', '', 'Property Stages'))
+  for (const stage of pipelineStages) {
+    const item = el('span', 'legend-item'); const dot = el('span', 'legend-dot'); dot.style.backgroundColor = stageColors[stage]
+    item.append(dot, el('span', '', stage)); propertyLegend.append(item)
   }
   mapLegend.append(propertyLegend)
   const layersRow = el('div', 'legend-layers')
-  layersRow.append(el('strong', '', 'D1 overlays'))
+  layersRow.append(el('strong', '', 'D1 Overlays'))
   if (!layers.length) layersRow.append(el('span', 'muted', 'No layers configured'))
   for (const layer of layers) {
     const check = input('layer', layer.id, 'checkbox'); check.checked = view.layers.includes(layer.id)
@@ -580,7 +510,7 @@ function renderLegend(): void {
   layersRow.append(button('+ Configure layer', manageLayers, 'text-button'))
   mapLegend.append(layersRow)
   if (research.result) mapLegend.append(el('p', '', `Research only: ${research.result.location.normalizedAddress} · unsaved marker and ${(research.result.area.radiusMeters / 1609.344).toFixed(2)} mi radius. Independent of portfolio filters.`))
-  if (view.filters.attribute || view.filters.binId || view.filters.tag) mapLegend.append(el('p', 'muted', 'Filters apply across the map. Reference layers without the active bin, tag, or attribute fields are hidden, never silently left unfiltered.'))
+  if (view.filters.attribute || view.filters.stage || view.filters.tag) mapLegend.append(el('p', 'muted', 'Filters apply across the map. Reference layers without the active stage, tag, or attribute fields are hidden, never silently left unfiltered.'))
 }
 
 async function loadLayer(id: string): Promise<void> {
@@ -639,7 +569,9 @@ function manageLayers(): void {
 async function pollNotifications(): Promise<void> {
   try {
     const previousUnread = notifications.filter(n => !n.readAt).length
-    notifications = await api<Notification[]>('/notifications')
+    const [nextNotifications, nextDashboard] = await Promise.all([api<Notification[]>('/notifications'), api<Dashboard>('/dashboard')])
+    notifications = nextNotifications; dashboard = nextDashboard
+    metrics.replaceChildren(dashboardOverview(properties, dashboard, open))
     const unread = notifications.filter(n => !n.readAt).length
     notificationError = ''
     if (unread > previousUnread) announce(`${unread} unread server notifications.`)
@@ -651,7 +583,7 @@ async function pollNotifications(): Promise<void> {
     notificationError = errorMessage(error)
     notificationButton.title = `Notifications unavailable: ${errorMessage(error)}`
     if (!document.querySelector('.notification-error')) {
-      const warning = el('p', 'error-text notification-error', `Notifications unavailable: ${errorMessage(error)}`)
+      const warning = el('p', 'error-text notification-error', `Notifications or dashboard unavailable: ${errorMessage(error)}. Showing the last loaded data.`)
       notice.append(warning)
     }
   }

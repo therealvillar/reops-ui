@@ -3,6 +3,7 @@ export type AddressParts = Partial<Record<'houseNumber' | 'predirectional' | 'st
   'postdirectional' | 'unit' | 'city' | 'state' | 'zip', string>>
 import type { ResearchKind } from './research-data'
 import type { PropertyContact } from './contacts'
+import type { PipelineStage, TaskType } from './pipeline'
 
 export interface User {
   id: string
@@ -20,6 +21,7 @@ export interface Property {
   latitude: number | null
   longitude: number | null
   binId: string
+  stage: PipelineStage
   tags: string[]
   attributes: Record<string, string | number | boolean | null>
   creatorId: string
@@ -38,8 +40,20 @@ export interface Activity {
 }
 export interface Reminder {
   id: string; propertyId: string; title: string; dueAt: string; timeZone: string
+  taskType: TaskType; notes: string
   state: 'scheduled' | 'delivered' | 'completed' | 'cancelled' | 'failed'
   error: string | null; createdBy: string
+}
+export interface ContractDocument {
+  id: string; propertyId: string; filename: string; size: number; sha256: string
+  verifiedAddress: string; createdAt: string; verifiedAt: string
+}
+export interface Dashboard {
+  tasks: Reminder[]
+  upcoming: Reminder[]
+  needsTaskPropertyIds: string[]
+  contractsAvailable: boolean
+  streetViewKey: string | null
 }
 export interface AIJob {
   id: string; propertyId: string; state: 'pending' | 'running' | 'successful' | 'failed'
@@ -54,6 +68,8 @@ export interface AIRule {
 }
 export interface Detail {
   contacts?: PropertyContact[]
+  contracts: ContractDocument[]
+  contractVerified: boolean
   property: Property; notes: Note[]; history: Activity[]; reminders: Reminder[]
   aiJobs: AIJob[]; aiRule: AIRule | null
   enrichmentSources: EnrichmentSource[]
@@ -134,7 +150,7 @@ export interface LayerFeature {
 export interface SavedView {
   researchColumns?: Partial<Record<ResearchKind, string[]>>
   columns: string[]; sorts: { field: string; direction: 'asc' | 'desc' }[]
-  filters: { search: string; binId: string; tag: string; attribute: string; value: string }
+  filters: { search: string; binId: string; stage?: PipelineStage | ''; tag: string; attribute: string; value: string }
   layers: string[]
 }
 export interface Notification {

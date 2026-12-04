@@ -60,5 +60,10 @@ export function protectOrigin(request: Request, env: Env) {
   if (origin && !allowedOrigins.has(origin)) throw new HttpError(403, 'Cross-origin mutations are forbidden')
   if (request.headers.get('Sec-Fetch-Site') === 'cross-site') throw new HttpError(403, 'Cross-site mutations are forbidden')
   const contentType = request.headers.get('Content-Type')?.split(';')[0].trim()
+  if (request.method === 'POST' && /^\/api\/properties\/[^/]+\/contracts$/.test(requestUrl.pathname)) {
+    if (!origin || !allowedOrigins.has(origin)) throw new HttpError(403, 'A same-origin contract upload is required')
+    if (contentType !== 'application/pdf') throw new HttpError(415, 'Upload the contract as application/pdf')
+    return
+  }
   if (request.method !== 'DELETE' && contentType !== 'application/json') throw new HttpError(415, 'Use application/json')
 }

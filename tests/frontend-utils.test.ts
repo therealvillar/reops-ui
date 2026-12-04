@@ -4,6 +4,7 @@ import type { Layer, LayerFeature, Property, SavedView } from '../shared/types'
 import { attributeNamePattern, compareValues, defaultView, fieldLabels, fieldValue, filterLayerFeatures, filterProperties, isMappable, layerFilterExclusion, matchesAttribute, moveProperty, newPropertyAIRule, parseAttributes, propertyBinChoices, propertyLayerVisible, restoreSavedView, validateReminderInstant, verificationStatusLabel } from '../src/utils'
 import { propertyLabel } from '../shared/property'
 import { api } from '../src/dom'
+import { taskInstant } from '../src/task-calendar'
 
 test('JSON POST request shape used for nearby searches supplies the required content type', async () => {
   const original = globalThis.fetch
@@ -22,7 +23,7 @@ test('JSON POST request shape used for nearby searches supplies the required con
 const property = (overrides: Partial<Property> = {}): Property => ({
   id: 'p1', name: 'Alpha', enteredAddress: '123 Main Street', normalizedAddress: null,
   verificationStatus: 'unverified', verificationMessage: null, latitude: null, longitude: null,
-  binId: 'new', tags: ['Garden'], attributes: { area: 900, inspected: '2026-10-01', active: true },
+  binId: 'new', stage: 'Working', tags: ['Garden'], attributes: { area: 900, inspected: '2026-10-01', active: true },
   creatorId: 'u1', creatorStamp: 'AJ', creatorName: 'Alex', createdAt: '2026-10-01T08:00:00Z',
   updatedBy: 'u1', updatedAt: '2026-10-01T08:00:00Z', version: 4, ...overrides,
 })
@@ -31,7 +32,7 @@ const withFilters = (filters: Partial<SavedView['filters']>): SavedView => ({
 })
 
 test('fallback view matches canonical server defaults and property map toggle is respected', () => {
-  assert.deepEqual(defaultView.columns, ['displayAddress', 'binId', 'tags', 'verificationStatus', 'updatedAt'])
+  assert.deepEqual(defaultView.columns, ['displayAddress', 'stage', 'tags', 'verificationStatus', 'updatedAt'])
   assert.deepEqual(defaultView.sorts, [{ field: 'displayAddress', direction: 'asc' }])
   assert.deepEqual(defaultView.layers, ['properties'])
   assert.equal(fieldValue(property(), 'attributes.area'), 900)
@@ -52,6 +53,29 @@ test('addresses label legacy and new properties; invalid views recover without o
   assert.equal(propertyLayerVisible(restoreSavedView(hidden)), false)
   assert.throws(() => restoreSavedView({ ...hidden, layers: 'invalid' }), /Saved view is invalid/)
   assert.throws(() => restoreSavedView({ columns: ['name'] }), /Saved view is invalid/)
+})
+
+test('legacy saved bin columns become stages and stage filtering is consistent across views and overlays', () => {
+  const restored = restoreSavedView({ ...structuredClone(defaultView), columns: ['displayAddress', 'binId'], sorts: [{ field: 'binId', direction: 'asc' }],
+    filters: { ...defaultView.filters, binId: 'retired-bin' } })
+  assert.deepEqual(restored.columns, ['displayAddress', 'stage'])
+  assert.equal(restored.sorts[0].field, 'stage')
+  assert.equal(restored.filters.binId, '')
+  const records = [property(), property({ id: 'p2', stage: 'Pending' })]
+  assert.deepEqual(filterProperties(records, withFilters({ stage: 'Pending' })).map(property => property.id), ['p2'])
+  assert.match(layerFilterExclusion(referenceLayer, withFilters({ stage: 'Pending' }).filters)!, /does not expose stages/)
+  const supported = { ...referenceLayer, filterableAttributes: ['stage'] }
+  assert.equal(filterLayerFeatures(supported, [{ ...referenceFeature, attributes: { stage: 'Pending' } }], withFilters({ stage: 'Pending' })).length, 1)
+})
+
+test('calendar tasks use local wall time with an explicit default and reject impossible or past dates', () => {
+  const now = new Date(2026, 0, 1).getTime()
+  assert.equal(taskInstant('2026-07-12', '', now), new Date(2026, 6, 12, 9).toISOString())
+  assert.equal(taskInstant('2026-07-12', '14:30', now), new Date(2026, 6, 12, 14, 30).toISOString())
+  assert.throws(() => taskInstant('2026-02-30', '', now), /does not exist/)
+  assert.throws(() => taskInstant('2025-01-01', '', now), /future/)
+  assert.throws(() => taskInstant('', '', now), /Choose a date/)
+  assert.throws(() => taskInstant('2026-07-12', '25:30', now), /does not exist/)
 })
 test('verified address status is presented as geocoded without changing other statuses', () => {
   assert.equal(verificationStatusLabel('verified'), 'Geocoded')

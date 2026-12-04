@@ -11,9 +11,14 @@ import { jobInsert, processEnrichmentJobs, researchAssessment, scheduleEnrichmen
 import { protectOrigin } from '../worker/auth'
 import worker from '../worker/index'
 import type { Env } from '../worker/index'
-import type { AddressCandidate, AIJob, Bin, Detail, Layer, Notification, Property, PropertyArea, PropertyResearch, Reminder, SavedView, User } from '../shared/types'
+import type { AddressCandidate, AIJob, Bin, ContractDocument, Dashboard, Detail, Layer, Notification, Property, PropertyArea, PropertyResearch, Reminder, SavedView, User } from '../shared/types'
 import type { Contact } from '../shared/contacts'
 import { formatCurrency, parseCurrency } from '../shared/currency'
+import { textPdf } from './contract-fixture'
+import { MAX_CONTRACT_BYTES } from '../worker/contract-pdf'
+import { pipelineStages } from '../shared/pipeline'
+import { uploadContract } from '../worker/contracts'
+import { HttpError } from '../worker/validation'
 
 let mf: Miniflare, db: D1Database, env: Env
 let runtimeDirectory: string | undefined
@@ -155,7 +160,7 @@ before(async () => {
     ['/app.css', await readFile(new URL('../src/style.css', import.meta.url), 'utf8')],
   ])
   mf = new Miniflare({ ...convertV4MiniflareOptions({
-    modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-11-02', d1Databases: ['DB'],
+    modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-11-02', d1Databases: ['DB', 'MIGRATION_BASE'], r2Buckets: ['CONTRACTS'],
     serviceBindings: { ASSETS: (request: Request) => {
       const path = new URL(request.url).pathname
       const content = assetFiles.get(path)
@@ -1662,4 +1667,132 @@ test('scheduler ignores old manual reviews after a successful refresh or address
   await scheduleEnrichment(enabled)
   assert.equal(await db.prepare("SELECT count(*) AS total FROM property_enrichment_jobs WHERE property_id=? AND event_key LIKE 'scheduled:%'")
     .bind(property.data.id).first('total'), 2)
+})
+
+async function contractUpload(property: Property, bytes: Uint8Array, who = 'alice', headers: Record<string, string> = {}) {
+  const res = await mf.dispatchFetch(`${origin}/api/properties/${property.id}/contracts`, {
+    method: 'POST', headers: { Origin: origin, 'Cf-Access-Jwt-Assertion': tokens[who], 'Content-Type': 'application/pdf', 'X-File-Name': 'purchase-agreement.pdf', ...headers }, body: bytes,
+  })
+  return { status: res.status, data: await res.json() as ContractDocument & { error?: string }, res }
+}
+
+test('contracts verify real PDFs in workerd, remain private in R2, and gate only Contracted transitions', async () => {
+  let property = await createProperty('Contract subject', { enteredAddress: 'Single match' })
+  assert.equal(property.stage, 'Working')
+  const path = `properties/${property.id}`
+  assert.equal((await api(path, 'PATCH', { version: property.version, stage: 'Unknown' })).status, 400)
+  assert.equal((await api(path, 'PATCH', { version: property.version, stage: 'Contracted' })).status, 422)
+  assert.equal((await api<Detail>(path)).data.property.version, property.version)
+  const bucket = await mf.getR2Bucket('CONTRACTS')
+  const before = (await bucket.list()).objects.length
+  for (const text of ['457 Oak Street', '456 Pine Street', '456 North Oak Street']) {
+    const wrong = await contractUpload(property, textPdf(text))
+    assert.equal(wrong.status, 400, JSON.stringify(wrong.data))
+  }
+  assert.equal((await contractUpload(property, new TextEncoder().encode('not a PDF'))).status, 400)
+  assert.equal((await contractUpload(property, textPdf(''))).status, 400)
+  assert.equal((await contractUpload(property, new Uint8Array(MAX_CONTRACT_BYTES + 1))).status, 413)
+  assert.equal((await bucket.list()).objects.length, before)
+  const bytes = textPdf('Purchase agreement for 456 Oak Street, Springfield NY 12345.')
+  const uploaded = await contractUpload(property, bytes)
+  assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data))
+  assert.match(uploaded.data.sha256, /^[a-f0-9]{64}$/)
+  assert.equal(uploaded.data.size, bytes.byteLength)
+  assert.equal((await bucket.list()).objects.length, before + 1)
+  assert.equal((await api<Detail>(path)).data.contractVerified, true)
+  const download = await mf.dispatchFetch(`${origin}/api/${path}/contracts/${uploaded.data.id}`, { headers: { 'Cf-Access-Jwt-Assertion': tokens.alice } })
+  assert.equal(download.status, 200)
+  assert.match(download.headers.get('content-disposition')!, /^attachment;/)
+  assert.equal(download.headers.get('cache-control'), 'no-store')
+  assert.equal(download.headers.get('x-content-type-options'), 'nosniff')
+  assert.deepEqual(new Uint8Array(await download.arrayBuffer()), bytes)
+
+  const bob = (await api<User>('me', 'GET', undefined, 'bob')).data
+  assert.equal((await api(`${path}/contracts`, 'GET', undefined, 'bob')).status, 404)
+  assert.equal((await api(`${path}/members`, 'POST', { userId: bob.id, role: 'editor' })).status, 201)
+  assert.equal((await contractUpload(property, bytes, 'bob')).status, 403)
+  assert.equal((await api(`${path}/contracts/${uploaded.data.id}`, 'GET', undefined, 'bob')).status, 403)
+  const shared = (await api<Detail>(path, 'GET', undefined, 'bob')).data
+  assert.deepEqual(shared.contracts, [])
+  assert.equal(shared.contractVerified, true)
+  for (const stage of [...pipelineStages.slice(1), 'Working', 'Contracted']) {
+    const moved = await api<Property>(path, 'PATCH', { version: property.version, stage })
+    assert.equal(moved.status, 200, JSON.stringify(moved.data))
+    property = moved.data
+    assert.equal(property.stage, stage)
+    assert.equal(property.binId, bin.id)
+  }
+  assert.equal((await api(path, 'PATCH', { version: property.version, enteredAddress: 'Philadelphia exact' })).status, 422)
+  property = (await api<Property>(path, 'PATCH', { version: property.version, stage: 'Working' })).data
+  property = (await api<Property>(path, 'PATCH', { version: property.version, enteredAddress: 'Philadelphia exact' })).data
+  assert.equal((await api<Detail>(path)).data.contractVerified, false)
+  assert.equal((await api(path, 'PATCH', { version: property.version, stage: 'Contracted' })).status, 422)
+  assert.ok((await api<Detail>(path)).data.history.some(event => event.action === 'stage_changed' && (event.after as Property).stage === 'Contracted'))
+})
+
+test('raw PDF uploads retain origin protections and cannot widen the JSON mutation surface', async () => {
+  const property = await createProperty('Upload origin', { enteredAddress: 'Single match' })
+  const bytes = textPdf('456 Oak Street')
+  assert.equal((await contractUpload(property, bytes, 'alice', { Origin: 'https://other.example' })).status, 403)
+  assert.equal((await contractUpload(property, bytes, 'alice', { Origin: '' })).status, 403)
+  assert.equal((await contractUpload(property, bytes, 'alice', { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  assert.equal((await contractUpload(property, bytes, 'alice', { 'Content-Type': 'text/plain' })).status, 415)
+  assert.equal((await contractUpload(property, bytes, 'alice', { 'X-File-Name': 'contract.txt' })).status, 415)
+  assert.equal((await contractUpload(property, bytes, 'alice', { 'X-File-Name': '%broken' })).status, 400)
+  assert.equal((await api('properties', 'POST', {}, 'alice', { 'Content-Type': 'application/pdf' })).status, 415)
+  const request = () => new Request(`${origin}/api/properties/${property.id}/contracts`, {
+    method: 'POST', headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'contract.pdf' }, body: bytes,
+  })
+  await assert.rejects(uploadContract(request(), env, property, user), error => error instanceof HttpError && error.status === 503)
+  const bucket = await mf.getR2Bucket('CONTRACTS'), count = (await bucket.list()).objects.length
+  await assert.rejects(uploadContract(request(), { ...env, CONTRACTS: bucket as unknown as R2Bucket }, { ...property, version: property.version + 1 }, user),
+    error => error instanceof HttpError && error.status === 409)
+  assert.equal((await bucket.list()).objects.length, count, 'metadata conflict removes the unreferenced R2 object')
+})
+
+test('follow-up tasks feed the dashboard and cron notifications without changing the property stage', async () => {
+  const property = await createProperty('Task subject')
+  const path = `properties/${property.id}/reminders`, dueAt = new Date(Date.now() + 86400000).toISOString()
+  assert.ok((await api<Dashboard>('dashboard')).data.needsTaskPropertyIds.includes(property.id))
+  assert.equal((await api(path, 'POST', { taskType: 'Invented', dueAt, timeZone: 'UTC' })).status, 400)
+  assert.equal((await api(path, 'POST', { taskType: 'Follow Up', dueAt: new Date(0).toISOString(), timeZone: 'UTC' })).status, 400)
+  const created = await api<Reminder>(path, 'POST', { taskType: 'DO NOT CALL', notes: 'Review correspondence only.', dueAt, timeZone: 'UTC' })
+  assert.equal(created.status, 201)
+  assert.equal(created.data.notes, 'Review correspondence only.')
+  assert.equal((await api<Detail>(`properties/${property.id}`)).data.property.stage, 'Working')
+  const dashboard = (await api<Dashboard>('dashboard')).data
+  assert.ok(dashboard.upcoming.some(task => task.id === created.data.id && task.taskType === 'DO NOT CALL'))
+  assert.equal(dashboard.needsTaskPropertyIds.includes(property.id), false)
+  assert.equal((await api(`${path}/${created.data.id}`, 'PATCH', { state: 'completed' })).status, 200)
+  assert.ok((await api<Dashboard>('dashboard')).data.needsTaskPropertyIds.includes(property.id))
+  const next = await api<Reminder>(path, 'POST', { taskType: 'Signed', dueAt, timeZone: 'UTC' })
+  await db.prepare('UPDATE reminders SET due_at=?,updated_by=? WHERE id=?').bind(new Date(Date.now() - 60000).toISOString(), user.id, next.data.id).run()
+  await scheduledWork(env)
+  assert.ok((await api<Notification[]>('notifications')).data.some(notification => notification.propertyId === property.id && notification.title === 'Signed'))
+  assert.equal((await api<Detail>(`properties/${property.id}`)).data.property.stage, 'Working')
+})
+
+test('pipeline migration preserves every existing column and row and adds non-destructive defaults', async () => {
+  const legacy = await mf.getD1Database('MIGRATION_BASE')
+  await applyMigrations(legacy, name => name < '0010')
+  const property = await createProperty('Migration source')
+  const { stage: _stage, ...data } = property
+  await legacy.prepare('INSERT INTO users(id,name,stamp) VALUES(?,?,?)').bind(user.id, user.name, user.stamp).run()
+  await legacy.prepare('INSERT INTO bins(id,owner_id,name,color,position) VALUES(?,?,?,?,?)').bind(bin.id, user.id, bin.name, bin.color, bin.position).run()
+  await legacy.prepare('INSERT INTO properties(id,owner_id,bin_id,creator_id,created_at,updated_by,updated_at,version,data) VALUES(?,?,?,?,?,?,?,?,?)')
+    .bind(data.id, user.id, data.binId, user.id, data.createdAt, user.id, data.updatedAt, data.version, JSON.stringify(data)).run()
+  await legacy.prepare("INSERT INTO reminders(id,property_id,owner_id,title,due_at,time_zone,created_by,updated_by) VALUES('legacy-task',?,?,?,?,'UTC',?,?)")
+    .bind(data.id, user.id, 'Original reminder', new Date(Date.now() + 86400000).toISOString(), user.id, user.id).run()
+  const tables = (await legacy.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").all<{ name: string }>()).results
+  const snapshot = []
+  for (const { name } of tables) {
+    const columns = (await legacy.prepare(`PRAGMA table_info("${name}")`).all<{ name: string }>()).results.map(column => `"${column.name}"`).join(',')
+    const query = `SELECT ${columns} FROM "${name}" ORDER BY rowid`
+    snapshot.push({ query, rows: (await legacy.prepare(query).all()).results })
+  }
+  await applyMigrations(legacy, name => name.startsWith('0010'))
+  for (const entry of snapshot) assert.deepEqual((await legacy.prepare(entry.query).all()).results, entry.rows, entry.query)
+  assert.equal(await legacy.prepare('SELECT stage FROM properties WHERE id=?').bind(data.id).first('stage'), 'Working')
+  assert.equal(await legacy.prepare("SELECT task_type FROM reminders WHERE id='legacy-task'").first('task_type'), 'Follow Up')
+  assert.deepEqual((await legacy.prepare('PRAGMA foreign_key_check').all()).results, [])
 })

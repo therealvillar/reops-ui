@@ -52,7 +52,7 @@ export class ResearchWorkspace {
     this.panel.setAttribute('aria-label', 'Property research')
     this.panel.append(this.feedback, this.candidates, this.results); this.panel.hidden = true
     const invalidate = () => {
-      this.sequence++; this.submit.disabled = false; this.submit.textContent = 'Research property'
+      this.sequence++; this.submit.disabled = false; this.submit.textContent = 'Research Property'
       this.candidates.replaceChildren(); this.clear()
       this.feedback.textContent = 'Address or county changed. Research again to load current records.'
     }
@@ -85,7 +85,7 @@ export class ResearchWorkspace {
     } catch (error) {
       if (request === this.sequence) { this.feedback.textContent = errorMessage(error); announce(this.feedback.textContent) }
     } finally {
-      if (request === this.sequence) { this.submit.disabled = false; this.submit.textContent = 'Research property' }
+      if (request === this.sequence) { this.submit.disabled = false; this.submit.textContent = 'Research Property' }
     }
   }
 
@@ -103,7 +103,7 @@ export class ResearchWorkspace {
       if (request === this.sequence) { this.feedback.textContent = errorMessage(error); announce(this.feedback.textContent) }
     } finally {
       if (request === this.sequence) {
-        this.submit.disabled = false; this.submit.textContent = 'Research property'; this.panel.removeAttribute('aria-busy')
+        this.submit.disabled = false; this.submit.textContent = 'Research Property'; this.panel.removeAttribute('aria-busy')
         this.candidates.querySelectorAll('button').forEach(node => { node.disabled = false })
       }
     }

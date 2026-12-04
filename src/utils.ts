@@ -3,9 +3,9 @@ import { propertyLabel } from '../shared/property'
 import { displayMoneyField, isMoneyField, parseCurrency } from '../shared/currency'
 
 export const defaultView: SavedView = {
-  columns: ['displayAddress', 'binId', 'tags', 'verificationStatus', 'updatedAt'],
+  columns: ['displayAddress', 'stage', 'tags', 'verificationStatus', 'updatedAt'],
   sorts: [{ field: 'displayAddress', direction: 'asc' }],
-  filters: { search: '', binId: '', tag: '', attribute: '', value: '' },
+  filters: { search: '', binId: '', stage: '', tag: '', attribute: '', value: '' },
   layers: ['properties'],
 }
 
@@ -19,7 +19,7 @@ export function newPropertyAIRule(rule: AIRule | null): AIRule {
 
 export const fieldLabels: Record<string, string> = {
   name: 'Address (legacy column)', displayAddress: 'Address', enteredAddress: 'Entered address', normalizedAddress: 'Geocoded address',
-  binId: 'Bin', tags: 'Tags', verificationStatus: 'Address status', creatorStamp: 'Creator stamp',
+  stage: 'Stage', tags: 'Tags', verificationStatus: 'Address status', creatorStamp: 'Creator stamp',
   creatorName: 'Created by', createdAt: 'Created', updatedAt: 'Updated', version: 'Version',
   latitude: 'Latitude', longitude: 'Longitude',
 }
@@ -37,7 +37,10 @@ export function restoreSavedView(value: unknown): SavedView {
       !saved.filters || typeof saved.filters !== 'object') {
     throw new Error('Saved view is invalid. The default view is shown; save it to replace the old preference.')
   }
-  return { ...structuredClone(defaultView), ...saved, filters: { ...defaultView.filters, ...saved.filters } }
+  return { ...structuredClone(defaultView), ...saved,
+    columns: [...new Set(saved.columns.map(field => field === 'binId' ? 'stage' : field))],
+    sorts: saved.sorts.map(sort => ({ ...sort, field: sort.field === 'binId' ? 'stage' : sort.field })),
+    filters: { ...defaultView.filters, ...saved.filters, binId: '' } }
 }
 
 export function displayValue(value: unknown, field = ''): string {
@@ -100,14 +103,15 @@ export function compareValues(a: unknown, b: unknown, field: string): number {
 }
 
 export function filterProperties(properties: Property[], view: SavedView): Property[] {
-  const { search, binId, tag, attribute, value } = view.filters
+  const { search, binId, stage, tag, attribute, value } = view.filters
   const needle = search.trim().toLocaleLowerCase()
   return properties.filter(p =>
     (!needle || [propertyLabel(p), p.name, p.enteredAddress, p.normalizedAddress, ...p.tags, ...Object.values(p.attributes)]
       .some(v => String(v ?? '').toLocaleLowerCase().includes(needle))) &&
     (!binId || p.binId === binId) &&
+    (!stage || p.stage === stage) &&
     (!tag || p.tags.some(t => t.toLocaleLowerCase() === tag.toLocaleLowerCase())) &&
-    matchesAttribute({ binId: p.binId, verificationStatus: p.verificationStatus, tags: p.tags.join(', '), ...p.attributes }, attribute, value),
+    matchesAttribute({ binId: p.binId, stage: p.stage, verificationStatus: p.verificationStatus, tags: p.tags.join(', '), ...p.attributes }, attribute, value),
   ).sort((a, b) => {
     for (const sort of view.sorts) {
       const result = compareValues(fieldValue(a, sort.field), fieldValue(b, sort.field), sort.field)
@@ -118,6 +122,7 @@ export function filterProperties(properties: Property[], view: SavedView): Prope
 }
 
 export function layerFilterExclusion(layer: Layer, filters: SavedView['filters']): string | null {
+  if (filters.stage && !layer.filterableAttributes.includes('stage')) return 'This layer does not expose stages and is hidden while a stage filter is active.'
   if (filters.binId && !layer.filterableAttributes.includes('binId')) return 'This layer does not expose bins and is hidden while a bin filter is active.'
   if (filters.tag && !layer.filterableAttributes.includes('tags')) return 'This layer does not expose tags and is hidden while a tag filter is active.'
   if (filters.attribute && !layer.filterableAttributes.includes(filters.attribute)) return `This layer does not expose “${filters.attribute}” and is hidden while that attribute filter is active.`
@@ -126,12 +131,13 @@ export function layerFilterExclusion(layer: Layer, filters: SavedView['filters']
 
 export function filterLayerFeatures(layer: Layer, features: LayerFeature[], view: SavedView): LayerFeature[] {
   if (layerFilterExclusion(layer, view.filters)) return []
-  const { search, binId, tag, attribute, value } = view.filters
+  const { search, binId, stage, tag, attribute, value } = view.filters
   const needle = search.trim().toLocaleLowerCase()
   return features.filter(feature =>
     (!needle || [feature.label, ...Object.values(feature.attributes)]
       .some(v => String(v ?? '').toLocaleLowerCase().includes(needle))) &&
     (!binId || String(feature.attributes.binId ?? '') === binId) &&
+    (!stage || feature.attributes.stage === stage) &&
     (!tag || String(feature.attributes.tags ?? '').split(',').some(t => t.trim().toLocaleLowerCase() === tag.toLocaleLowerCase())) &&
     matchesAttribute(feature.attributes, attribute, value),
   )
