@@ -627,6 +627,27 @@ test('address signing requires a secret of at least 32 characters and reports a 
   assert.equal(censusCalls.length, beforeCalls)
   const selected = await addressSelection({ ...env, ADDRESS_TOKEN_SECRET: minimum }, user, '123 Main', signed)
   assert.equal(selected.verificationStatus, 'verified')
+
+  // Route level: research has no unsigned path (single matches still carry a signed candidate), while saving
+  // a unique address geocodes server-side without signing.
+  const local = { ...env, DEV_AUTH: 'true', APP_ORIGIN: 'http://127.0.0.1:5173', ADDRESS_TOKEN_SECRET: minimum.slice(1) }
+  const post = (path: string, body: unknown) => worker.fetch(new Request(`http://127.0.0.1/api/${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:5173' }, body: JSON.stringify(body),
+  }), local, {} as ExecutionContext)
+  const search = await post('addresses/search', { query: 'Single match' })
+  assert.equal(search.status, 503); assert.match(JSON.stringify(await search.json()), /signing is not configured/)
+  const research = await post('research', { enteredAddress: '123 Main', county: 'philadelphia', addressToken: signed })
+  assert.equal(research.status, 503); assert.match(JSON.stringify(await research.json()), /signing is not configured/)
+  const unsigned = await post('research', { enteredAddress: '123 Main', county: 'philadelphia' })
+  assert.equal(unsigned.status, 400); assert.match(JSON.stringify(await unsigned.json()), /Search and select a geocoded address/)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => upstream(new Request(input, init))) as typeof fetch
+  try {
+    const bins = await (await worker.fetch(new Request('http://127.0.0.1/api/bins'), local, {} as ExecutionContext)).json() as Bin[]
+    const saved = await post('properties', { name: 'Unique without signing', enteredAddress: 'Single match', binId: bins[0].id, allowDuplicate: true })
+    assert.equal(saved.status, 201)
+    assert.equal((await saved.json() as Property).verificationStatus, 'verified')
+  } finally { globalThis.fetch = originalFetch }
 })
 
 test('address selection rejects invalid coordinates and wrong token claims even when signed', async () => {
