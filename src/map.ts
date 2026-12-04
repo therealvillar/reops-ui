@@ -1,5 +1,4 @@
 import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
 import type { Bin, Layer, LayerFeature, Property, PropertyResearch, SavedView, TileConfig } from '../shared/types'
 import { propertyLabel } from '../shared/property'
 import { button, el } from './dom'
@@ -103,7 +102,7 @@ export class PropertyMap {
       const selected = points.length === 1 && groupContainsSelected
       const symbol = el('span', `map-pin${points.length > 1 ? ' cluster' : ''}${selected ? ' selected' : ''}`,
         points.length > 1 ? String(points.length) : point.propertyId ? '⌂' : '•')
-      symbol.style.setProperty('--pin-color', points.some(p => p.color !== point.color) ? '#172b36' : point.color)
+      symbol.style.setProperty('--pin-color', points.some(p => p.color !== point.color) ? 'var(--action)' : point.color)
       const marker = L.marker(center, {
         icon: L.divIcon({ html: symbol, className: 'safe-marker', iconSize: [34, 34], iconAnchor: [17, 17] }),
         title: points.length > 1 ? `${points.length} nearby locations — select to explore` : point.label,
@@ -149,7 +148,7 @@ export class PropertyMap {
     this.researchMarker = undefined
     if (!result || result.location.latitude === null || result.location.longitude === null) return
     const point: [number, number] = [result.location.latitude, result.location.longitude]
-    this.researchRadius = L.circle(point, { radius: result.area.radiusMeters, color: '#166b63', weight: 1, fillOpacity: 0.06 }).addTo(this.researchLayer)
+    this.researchRadius = L.circle(point, { radius: result.area.radiusMeters, className: 'research-map-radius', weight: 1, fillOpacity: 0.06 }).addTo(this.researchLayer)
     const symbol = el('span', 'research-map-pin', '⌕')
     const title = `Research only: ${result.location.normalizedAddress ?? result.enteredAddress}`
     this.researchMarker = L.marker(point, { icon: L.divIcon({ html: symbol, className: 'safe-marker', iconSize: [42, 42], iconAnchor: [21, 21] }),
