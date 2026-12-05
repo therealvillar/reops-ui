@@ -1,6 +1,9 @@
 import { SignJWT, jwtVerify } from 'jose'
+import type { PipelineStage } from '../shared/pipeline'
 import type { AddressCandidate, AddressParts, Property, User } from '../shared/types'
 import type { Env } from './index'
+import { contractAddressKey } from './contract-pdf'
+import { verifiedContract } from './contracts'
 import { assert, HttpError, text } from './validation'
 
 const encoder = new TextEncoder()
@@ -121,18 +124,30 @@ export async function savedAddress(env: Env, address: string): Promise<Location>
   }
 }
 export async function backfillAddresses(env: Env): Promise<void> {
-  const rows = await env.DB.prepare("SELECT id,version,data FROM properties WHERE json_extract(data,'$.verificationStatus')='unverified' AND json_extract(data,'$.latitude') IS NULL AND length(trim(json_extract(data,'$.enteredAddress')))>0 ORDER BY created_at,id LIMIT 5")
-    .all<{ id: string; version: number; data: string }>()
+  const rows = await env.DB.prepare("SELECT id,version,stage,data FROM properties WHERE json_extract(data,'$.verificationStatus')='unverified' AND json_extract(data,'$.latitude') IS NULL AND length(trim(json_extract(data,'$.enteredAddress')))>0 ORDER BY created_at,id LIMIT 5")
+    .all<{ id: string; version: number; stage: PipelineStage; data: string }>()
   const results = await Promise.allSettled(rows.results.map(async row => {
-    const property = JSON.parse(row.data) as Property
+    const property = { ...JSON.parse(row.data), stage: row.stage } as Property
     const location = await geocodeAddress(env, property.enteredAddress)
     const updatedAt = new Date().toISOString()
-    const next: Property = { ...property, ...location, version: property.version + 1, updatedBy: 'system:geocoder', updatedAt }
+    let next: Property = { ...property, ...location, version: property.version + 1, updatedBy: 'system:geocoder', updatedAt }
+    // A background geocode must not silently invalidate the contract that admitted the property past Working.
+    if (row.stage !== 'Working' && row.stage !== 'Dead' && contractKey(property) !== contractKey(next) && await verifiedContract(env, property)) {
+      next = { ...property, verificationStatus: 'failed', verificationMessage: heldForContract, version: property.version + 1, updatedBy: 'system:geocoder', updatedAt }
+    }
     await env.DB.prepare("UPDATE properties SET version=?,updated_by=?,updated_at=?,data=? WHERE id=? AND version=? AND json_extract(data,'$.verificationStatus')='unverified'")
       .bind(next.version, next.updatedBy, next.updatedAt, JSON.stringify(next), row.id, row.version).run()
   }))
   const failed = results.find(result => result.status === 'rejected')
   if (failed?.status === 'rejected') throw failed.reason
+}
+const heldForContract = 'Automatic geocoding found a different address than the verified contract, so the contracted address was kept. Edit the address and upload a matching contract to change it.'
+function contractKey(property: Property): string | null {
+  try { return contractAddressKey(property) }
+  catch (error) {
+    if (error instanceof HttpError) return null
+    throw error
+  }
 }
 export async function searchAddress(env: Env, user: User, query: string): Promise<{ candidates: AddressCandidate[]; message: string }> {
   const key = signingKey(env)

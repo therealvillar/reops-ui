@@ -2,7 +2,7 @@ import type { Bin, Dashboard, Layer, LayerFeature, Notification, Property, Saved
 import { isPipelineStage, pipelineStages, stageColors, type PipelineStage } from '../shared/pipeline'
 import { isMoneyField } from '../shared/currency'
 import { propertyLabel } from '../shared/property'
-import { announce, api, ApiError, button, dialog, el, errorMessage, input, label, select, submitForm } from './dom'
+import { announce, api, ApiError, button, dialog, el, errorMessage, input, label, replacePreservingView, select, submitForm, titleCase } from './dom'
 import { createProperty, openProperty } from './detail'
 import { PropertyMap } from './map'
 import { ResearchWorkspace } from './research'
@@ -48,7 +48,7 @@ let research: ResearchWorkspace
 
 function showError(error: unknown): void {
   notice.replaceChildren(el('span', '', errorMessage(error)), button('Dismiss', () => notice.replaceChildren(), 'text-button'))
-  if (error instanceof ApiError && error.status === 401) notice.append(button('Open Access sign-in', () => {
+  if (error instanceof ApiError && error.status === 401) notice.append(button('Open Access Sign-In', () => {
     window.location.assign(`/cdn-cgi/access/login?redirect_url=${encodeURIComponent(window.location.href)}`)
   }, 'button small'))
   announce(errorMessage(error))
@@ -58,8 +58,8 @@ function openProfile(): void {
   const modal = dialog('Account', 'Share your stable ID only with a property owner you want to collaborate with.')
   const identity = input('userId', user.id); identity.readOnly = true
   const name = el('h3'); name.textContent = user.name
-  modal.body.append(name, label('Stable user ID', identity, 'This exact, case-sensitive ID is registered when you sign in. Owners can grant viewer or editor access to individual properties.'),
-    button('Copy user ID', async () => {
+  modal.body.append(name, label('Stable User ID', identity, 'This exact, case-sensitive ID is registered when you sign in. Owners can grant viewer or editor access to individual properties.'),
+    button('Copy User ID', async () => {
       try { await navigator.clipboard.writeText(user.id); announce('Stable user ID copied.'); feedback.textContent = 'Copied to clipboard.' }
       catch { identity.focus(); identity.select(); feedback.textContent = 'Clipboard unavailable. The ID is selected; press Ctrl+C or Command+C to copy.' }
     }, 'button primary'))
@@ -142,10 +142,10 @@ async function initialize(): Promise<void> {
     notificationPoll = setInterval(() => { if (!document.hidden) void pollNotifications() }, 30000)
   } catch (error) {
     const screen = el('main', 'boot-screen')
-    screen.append(el('span', 'brand-mark', 'R'), el('h1', '', 'Your workspace is private.'), el('p', 'error-text', errorMessage(error)),
+    screen.append(el('span', 'brand-mark', 'R'), el('h1', '', 'Your Workspace Is Private.'), el('p', 'error-text', errorMessage(error)),
       el('p', 'muted', 'Reops needs a working API and a Cloudflare Access session. No demo records or local substitutes are shown.'),
-      button('Retry connection', initialize, 'button primary'),
-      button('Open Access sign-in', () => { window.location.assign(`/cdn-cgi/access/login?redirect_url=${encodeURIComponent(window.location.href)}`) }, 'button'))
+      button('Retry Connection', initialize, 'button primary'),
+      button('Open Access Sign-In', () => { window.location.assign(`/cdn-cgi/access/login?redirect_url=${encodeURIComponent(window.location.href)}`) }, 'button'))
     app.replaceChildren(screen)
   }
 }
@@ -168,9 +168,9 @@ function buildShell(): void {
     if (event.key === 'Escape' && sidebar.classList.contains('menu-open')) { closeMenu(); menu.focus(); event.stopPropagation() }
   })
   nav.append(button('Property Search', () => { if (research.result) research.panel.hidden = false; renderContent(); document.getElementById('researchAddress')?.focus() }, 'nav-link active'),
-    button('Existing properties', showPortfolio, 'nav-link'),
+    button('Existing Properties', showPortfolio, 'nav-link'),
     button('◷  Notifications', openNotifications, 'nav-link'),
-    button('◉  Map layers', manageLayers, 'nav-link'))
+    button('◉  Map Layers', manageLayers, 'nav-link'))
   const sideFooter = el('div', 'side-footer')
   const initials = user.name.split('@')[0].split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase()
   const footerName = el('strong', 'identity-name', user.name); footerName.title = user.name
@@ -193,11 +193,11 @@ function buildShell(): void {
   const pageHeader = el('div', 'page-header')
   const heading = el('div')
   heading.append(el('h1', '', 'Property Search'), el('p', 'page-subtitle', 'Research an address or add a property to your pipeline.'))
-  const addButton = button('Add property', add, 'button')
+  const addButton = button('Add Property', add, 'button')
   addButton.dataset.addProperty = ''
   pageHeader.append(heading)
   let columnSave = Promise.resolve()
-  research = new ResearchWorkspace(addButton, button('Existing properties', showPortfolio, 'button'), {
+  research = new ResearchWorkspace(addButton, button('Existing Properties', showPortfolio, 'button'), {
     add: prefill => createProperty(context, id => { research.panel.hidden = true; renderContent(); void open(id) }, prefill),
     started: () => renderContent(),
     preferences: () => view,
@@ -225,7 +225,7 @@ function buildShell(): void {
   }
   const tools = el('div', 'button-row')
   tools.append(button('Columns & Sorting', configureView, 'button small'),
-    button('Save view', async () => {
+    button('Save View', async () => {
       const saveButton = tools.querySelector<HTMLButtonElement>('[data-save-view]')!
       saveButton.disabled = true; saveButton.textContent = 'Saving…'
       try { await api<SavedView>('/view', 'PUT', view); announce('View saved to your account.'); status.textContent = 'View saved to your account.' }
@@ -299,7 +299,7 @@ function refreshOptions(): void {
 function renderContent(): void {
   if (!metrics) return
   const filtered = filterProperties(properties, view)
-  metrics.replaceChildren(dashboardOverview(properties, dashboard, open))
+  replacePreservingView(metrics, dashboardOverview(properties, dashboard, open))
   refreshKanbanTasks(content, dashboard)
   resultLabel.textContent = `${filtered.length} of ${properties.length} properties${mode === 'map' ? ` · ${filtered.filter(p => !isMappable(p)).length} unlocated drafts hidden from map` : ''}`
   for (const tab of viewTabs.querySelectorAll<HTMLButtonElement>('button')) {
@@ -321,7 +321,7 @@ function renderContent(): void {
         ? 'Reference locations are hidden by the active filters. Clear filters or enable a compatible layer. Unlocated drafts remain available in Table and Board.'
         : filtered.length ? 'Your unlocated drafts are safe in Table and Board. Add a complete address or select a Census match in the dossier to locate a property.' : 'Add a property or clear filters to start exploring.'),
         ...(hiddenProperties ? [button('Show Properties', () => { view.layers = [...new Set([...view.layers, 'properties'])]; renderContent() }, 'button small')] : []),
-        button('Open table', () => { mode = 'table'; renderContent() }, 'button small'))
+        button('Open Table', () => { mode = 'table'; renderContent() }, 'button small'))
       content.append(empty)
     }
   } else {
@@ -331,8 +331,8 @@ function renderContent(): void {
     else renderTable(filtered)
     if (!filtered.length) {
       const empty = el('div', 'empty-state')
-      empty.append(el('span', 'empty-symbol', '⌂'), el('h3', '', properties.length ? 'No properties match this view' : 'No saved properties'),
-        el('p', 'muted', properties.length ? 'Try another stage, tag, or attribute. Your records are still here.' : 'Add your first property and schedule its next follow-up.'), button('+ Add property', add, 'button primary'))
+      empty.append(el('span', 'empty-symbol', '⌂'), el('h3', '', properties.length ? 'No Properties Match This View' : 'No Saved Properties'),
+        el('p', 'muted', properties.length ? 'Try another stage, tag, or attribute. Your records are still here.' : 'Add your first property and schedule its next follow-up.'), button('+ Add Property', add, 'button primary'))
       content.append(empty)
     }
   }
@@ -349,7 +349,7 @@ function renderTable(records: Property[]): void {
     const sortIndex = view.sorts.findIndex(s => s.field === field)
     const sort = view.sorts[sortIndex]
     th.setAttribute('aria-sort', sort ? view.sorts.length === 1 ? sort.direction === 'asc' ? 'ascending' : 'descending' : 'other' : 'none')
-    const sortButton = button(`${fieldName(field)}${sort ? ` ${sort.direction === 'asc' ? '↑' : '↓'}${view.sorts.length > 1 ? sortIndex + 1 : ''}` : ''}`, () => {}, 'sort-button')
+    const sortButton = button(`${field.startsWith('attributes.') ? fieldName(field) : titleCase(fieldName(field))}${sort ? ` ${sort.direction === 'asc' ? '↑' : '↓'}${view.sorts.length > 1 ? sortIndex + 1 : ''}` : ''}`, () => {}, 'sort-button')
     sortButton.title = 'Click to sort. Shift-click to add a secondary sort.'
     sortButton.addEventListener('click', event => {
       const next = { field, direction: (sort?.direction === 'asc' ? 'desc' : 'asc') as 'asc' | 'desc' }
@@ -418,7 +418,7 @@ async function changeStage(id: string, stage: PipelineStage): Promise<void> {
 }
 
 function configureView(): void {
-  const modal = dialog('Make the table yours', 'Choose columns, their order, and a priority-ordered multi-sort. Use “Save view” to persist it to your account.')
+  const modal = dialog('Make The Table Yours', 'Choose columns, their order, and a priority-ordered multi-sort. Use “Save view” to persist it to your account.')
   let columns = [...view.columns]
   let sorts = view.sorts.map(s => ({ ...s }))
   const choices = el('div', 'column-choices')
@@ -458,12 +458,12 @@ function configureView(): void {
     })
   }
   renderOrder(); renderSorts()
-  modal.body.append(el('h3', '', 'Visible columns'), choices, el('h3', '', 'Column order'), order, el('h3', '', 'Sort priorities'), sortRows,
-    button('+ Add sort', () => {
+  modal.body.append(el('h3', '', 'Visible Columns'), choices, el('h3', '', 'Column Order'), order, el('h3', '', 'Sort Priorities'), sortRows,
+    button('+ Add Sort', () => {
       if (sorts.length >= 5) { feedback.textContent = 'Use up to five sort priorities.'; return }
       const field = availableFields().find(f => !sorts.some(s => s.field === f)); if (field) { sorts.push({ field, direction: 'asc' }); renderSorts() }
     }, 'text-button'),
-    feedback, button('Apply view', () => {
+    feedback, button('Apply View', () => {
       if (!columns.length) { feedback.textContent = 'Select at least one table column.'; announce(feedback.textContent); return }
       if (columns.length > 30) { feedback.textContent = 'Select up to 30 table columns.'; announce(feedback.textContent); return }
       if (new Set(sorts.map(s => s.field)).size !== sorts.length) { feedback.textContent = 'Use each field only once in sort priorities.'; announce(feedback.textContent); return }
@@ -507,7 +507,7 @@ function renderLegend(): void {
       }
     }
   }
-  layersRow.append(button('+ Configure layer', manageLayers, 'text-button'))
+  layersRow.append(button('+ Configure Layer', manageLayers, 'text-button'))
   mapLegend.append(layersRow)
   if (research.result) mapLegend.append(el('p', '', `Research only: ${research.result.location.normalizedAddress} · unsaved marker and ${(research.result.area.radiusMeters / 1609.344).toFixed(2)} mi radius. Independent of portfolio filters.`))
   if (view.filters.attribute || view.filters.stage || view.filters.tag) mapLegend.append(el('p', 'muted', 'Filters apply across the map. Reference layers without the active stage, tag, or attribute fields are hidden, never silently left unfiltered.'))
@@ -523,7 +523,7 @@ async function loadLayer(id: string): Promise<void> {
 }
 
 function manageLayers(): void {
-  const modal = dialog('Add context to the map', 'Layers read existing approved D1 source tables. They never create dummy locations or copy your records into browser storage.')
+  const modal = dialog('Add Context To The Map', 'Layers read existing approved D1 source tables. They never create dummy locations or copy your records into browser storage.')
   for (const layer of layers) {
     const item = el('article', 'layer-config')
     item.append(el('h3', '', layer.name), el('p', 'muted', `Source: ${layer.source} · Coordinates: ${layer.latitudeField}, ${layer.longitudeField} · Label: ${layer.labelField}`), el('p', 'muted', `Filterable attributes: ${layer.filterableAttributes.join(', ') || 'None'}`))
@@ -537,16 +537,16 @@ function manageLayers(): void {
   const lng = select('longitudeField', [{ value: 'longitude', label: 'longitude' }], 'longitude')
   const featureLabel = select('labelField', [{ value: 'label', label: 'label' }], 'label')
   const attributes = el('fieldset', 'check-list')
-  attributes.append(el('legend', '', 'Filterable attribute columns'))
+  attributes.append(el('legend', '', 'Filterable Attribute Columns'))
   const attributeChecks = ['category', 'status'].map(name => {
     const check = input('layerAttribute', name, 'checkbox'); check.checked = true; attributes.append(label(name, check)); return check
   })
   const imported = el('textarea'); imported.name = 'features'; imported.rows = 5
   imported.placeholder = 'Paste a JSON array of your location records, or leave blank.'
-  form.append(el('h3', '', 'Configure a new layer'), label('Layer name', name), label('Marker color', color),
-    label('Approved source table', source, 'This deployment supports the owner-scoped layer_points table. Locations are stored in D1, not in your browser.'),
-    label('Latitude column', lat), label('Longitude column', lng), label('Label column', featureLabel),
-    attributes, label('Optional location import (JSON)', imported, 'Up to 200 records. Each needs label (text), latitude (number), longitude (number), and optional attributes with category/status text. Leave blank to create an empty layer for a later authorized import.'))
+  form.append(el('h3', '', 'Configure A New Layer'), label('Layer Name', name), label('Marker Color', color),
+    label('Approved Source Table', source, 'This deployment supports the owner-scoped layer_points table. Locations are stored in D1, not in your browser.'),
+    label('Latitude Column', lat), label('Longitude Column', lng), label('Label Column', featureLabel),
+    attributes, label('Optional Location Import (JSON)', imported, 'Up to 200 records. Each needs label (text), latitude (number), longitude (number), and optional attributes with category/status text. Leave blank to create an empty layer for a later authorized import.'))
   submitForm(form, 'Create map layer', async () => {
     let importedFeatures: unknown[] | undefined
     if (imported.value.trim()) {
@@ -571,7 +571,8 @@ async function pollNotifications(): Promise<void> {
     const previousUnread = notifications.filter(n => !n.readAt).length
     const [nextNotifications, nextDashboard] = await Promise.all([api<Notification[]>('/notifications'), api<Dashboard>('/dashboard')])
     notifications = nextNotifications; dashboard = nextDashboard
-    metrics.replaceChildren(dashboardOverview(properties, dashboard, open))
+    replacePreservingView(metrics, dashboardOverview(properties, dashboard, open))
+    refreshKanbanTasks(content, dashboard)
     const unread = notifications.filter(n => !n.readAt).length
     notificationError = ''
     if (unread > previousUnread) announce(`${unread} unread server notifications.`)
@@ -601,13 +602,13 @@ function openNotifications(): void {
       const item = el('article', `notification ${notification.readAt ? 'read' : 'unread'}`)
       item.append(el('strong', '', notification.title), el('p', 'muted', new Date(notification.createdAt).toLocaleString()))
       const actions = el('div', 'button-row')
-      actions.append(button('Open property', async () => {
+      actions.append(button('Open Property', async () => {
         try {
           await api(`/notifications/${encodeURIComponent(notification.id)}`, 'PATCH', { read: true })
           modal.close(); await pollNotifications(); announce('Notification marked read.'); await open(notification.propertyId)
         } catch (error) { const errorNode = el('p', 'error-text', errorMessage(error)); errorNode.setAttribute('role', 'alert'); item.append(errorNode) }
       }, 'button small'))
-      if (!notification.readAt) actions.append(button('Mark read', async () => {
+      if (!notification.readAt) actions.append(button('Mark Read', async () => {
         try {
           await api(`/notifications/${encodeURIComponent(notification.id)}`, 'PATCH', { read: true })
           await pollNotifications(); render(); announce('Notification marked read.')
@@ -617,7 +618,7 @@ function openNotifications(): void {
     }
   }
   render()
-  modal.body.append(button('Refresh notifications', async () => { await pollNotifications(); render() }, 'button small'), list)
+  modal.body.append(button('Refresh Notifications', async () => { await pollNotifications(); render() }, 'button small'), list)
 }
 
 document.addEventListener('click', event => {

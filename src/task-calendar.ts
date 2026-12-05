@@ -38,9 +38,9 @@ export function taskCalendar(): { node: HTMLElement; date: HTMLInputElement } {
     for (let day = 1; day <= last; day++) {
       const value = new Date(month.getFullYear(), month.getMonth(), day), key = dateKey(value)
       const control = button(String(day), () => {
-        date.value = key; render()
-        grid.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)?.focus()
+        date.value = key
         date.dispatchEvent(new Event('change', { bubbles: true }))
+        grid.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)?.focus()
       }, 'calendar-day')
       control.dataset.date = key
       control.disabled = key < date.min

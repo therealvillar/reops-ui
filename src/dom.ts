@@ -5,7 +5,7 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
   node.className = className
-  if (text !== undefined) node.textContent = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'button', 'summary', 'legend', 'th', 'dt'].includes(tag) ? titleCase(text) : text
+  if (text !== undefined) node.textContent = text
   return node
 }
 
@@ -52,7 +52,7 @@ export function label(text: string, control: HTMLElement, hint?: string): HTMLDi
   const wrapper = el('div', 'field')
   const id = `field-${++nextId}`
   control.id = id
-  const caption = el('label', '', control instanceof HTMLInputElement && control.type === 'checkbox' ? text : titleCase(text))
+  const caption = el('label', '', text)
   caption.htmlFor = id
   wrapper.append(caption, control)
   if (hint) {
@@ -67,6 +67,48 @@ export function label(text: string, control: HTMLElement, hint?: string): HTMLDi
 export function announce(text: string): void {
   const node = document.getElementById('announcer')
   if (node) node.textContent = text
+}
+
+const viewKey = (node: Element, root: Element): string | undefined => {
+  const parts: string[] = []
+  let current: Element = node
+  while (current !== root) {
+    const parent = current.parentElement
+    if (!parent) return undefined
+    const propertyId = (current as HTMLElement).dataset?.propertyId
+    const siblings = Array.prototype.filter.call(parent.children, (sibling: Element) => sibling.tagName === current.tagName && (!propertyId || (sibling as HTMLElement).dataset?.propertyId === propertyId)) as Element[]
+    parts.push(`${current.tagName}${propertyId ? `[${propertyId}]` : ''}:${siblings.indexOf(current)}`)
+    current = parent
+  }
+  return parts.reverse().join('>')
+}
+
+/** Replaces a live region's children while keeping keyboard focus and nested scroll positions on equivalent nodes. */
+export function replacePreservingView(container: HTMLElement, ...nodes: Node[]): void {
+  const active = document.activeElement
+  const focusKey = active && active !== container && container.contains(active) ? viewKey(active, container) : undefined
+  const scrolls = new Map<string, [number, number]>()
+  for (const node of container.querySelectorAll<HTMLElement>('*')) {
+    if (!node.scrollTop && !node.scrollLeft) continue
+    const key = viewKey(node, container)
+    if (key) scrolls.set(key, [node.scrollTop, node.scrollLeft])
+  }
+  container.replaceChildren(...nodes)
+  if (!focusKey && !scrolls.size) return
+  const next = new Map<string, HTMLElement>()
+  for (const node of container.querySelectorAll<HTMLElement>('*')) {
+    const key = viewKey(node, container)
+    if (!key) continue
+    next.set(key, node)
+    const scroll = scrolls.get(key)
+    if (scroll) { node.scrollTop = scroll[0]; node.scrollLeft = scroll[1] }
+  }
+  if (!focusKey || (document.activeElement && document.activeElement !== document.body)) return
+  const parts = focusKey.split('>')
+  for (let length = parts.length; length > 0; length--) {
+    const candidate = next.get(parts.slice(0, length).join('>'))
+    if (candidate && (length === parts.length || candidate.tabIndex >= 0)) { candidate.focus({ preventScroll: true }); return }
+  }
 }
 
 export function errorMessage(error: unknown): string {

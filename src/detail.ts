@@ -1,6 +1,6 @@
 import type { AddressCandidate, AIRule, Bin, Detail, Property, PropertyArea, Reminder } from '../shared/types'
 import { propertyLabel } from '../shared/property'
-import { announce, api, button, dialog, el, errorMessage, input, label, select, submitForm } from './dom'
+import { announce, api, button, dialog, el, errorMessage, input, label, select, submitForm, titleCase } from './dom'
 import { attributeNamePattern, newPropertyAIRule, validateReminderInstant } from './utils'
 import { contactEditor } from './contacts'
 import type { PropertyPrefill } from './research-prefill'
@@ -28,7 +28,7 @@ function stamp(name: string, text: string): HTMLElement {
 
 function attributeEditor(attributes: Property['attributes']): { node: HTMLElement; value: () => Property['attributes'] } {
   const node = el('fieldset', 'attributes-editor')
-  node.append(el('legend', '', 'Custom attributes'), el('p', 'muted', 'Money-named numeric fields accept $100,000 or 100k and save as numbers. Other numeric attributes retain their units.'))
+  node.append(el('legend', '', 'Custom Attributes'), el('p', 'muted', 'Money-named numeric fields accept $100,000 or 100k and save as numbers. Other numeric attributes retain their units.'))
   const rows = el('div')
   const add = (key = '', value: string | number | boolean | null = '') => {
     if (isMoneyField(key) && typeof value === 'string' && Number.isFinite(parseCurrency(value, true))) value = parseCurrency(value, true)
@@ -69,7 +69,7 @@ function attributeEditor(attributes: Property['attributes']): { node: HTMLElemen
     rows.append(row)
   }
   Object.entries(attributes).forEach(([key, value]) => add(key, value))
-  node.append(rows, button('+ Add attribute', () => add(), 'text-button'))
+  node.append(rows, button('+ Add Attribute', () => add(), 'text-button'))
   return { node, value: () => {
     const result: Property['attributes'] = Object.create(null)
     for (const row of rows.children) {
@@ -156,10 +156,10 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
   const attrs = attributeEditor(property?.attributes ?? prefill?.attributes ?? {})
   const contacts = property ? undefined : contactEditor(prefill?.contacts)
   const researchDetails = el('details', 'prefill-details')
-  researchDetails.append(el('summary', '', `Property details${prefill?.researched ? ' · prefilled from research' : ''}`), attrs.node)
+  researchDetails.append(el('summary', '', titleCase(`Property details${prefill?.researched ? ' · prefilled from research' : ''}`)), attrs.node)
   const draft = input('unlocatedDraft', '', 'checkbox')
   const duplicate = input('allowDuplicate', '', 'checkbox')
-  form.append(label('Street address', address, 'Enter a complete US address. An unambiguous Census match locates the property on save.'), candidates, status,
+  form.append(label('Street Address', address, 'Enter a complete US address. An unambiguous Census match locates the property on save.'), candidates, status,
     ...(!property ? [label('Create an unlocated draft if the address cannot be geocoded yet', draft),
       label('Create a separate record even if this address already exists in my accessible properties', duplicate)] : []),
     el('p', 'muted', property ? `Pipeline stage: ${property.stage}. Change stages from Property Next Steps.` : 'New properties start in Working. Schedule a follow-up after saving.'),
@@ -187,13 +187,13 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
 }
 
 export function createProperty(context: DetailContext, open: (id: string) => void, prefill?: PropertyPrefill): void {
-  const modal = dialog('Add property', prefill?.researched ? 'Review the subject details and contacts, then save them together.' : 'Enter an address. The property will start in Working.')
+  const modal = dialog('Add Property', prefill?.researched ? 'Review the subject details and contacts, then save them together.' : 'Enter an address. The property will start in Working.')
   if (!context.bins().length) {
     modal.body.append(el('p', 'error-text', 'Your account storage is not initialized. Reload to initialize it, or contact the administrator.'))
     return
   }
   const automation = el('details', 'stack')
-  automation.append(el('summary', '', 'Optional AI analysis'))
+  automation.append(el('summary', '', 'Optional AI Analysis'))
   const automationStatus = el('p', 'muted', 'Loading your new-property opt-in…')
   automationStatus.setAttribute('role', 'status')
   const renderDefault = (rule: AIRule | null) => {
@@ -201,8 +201,8 @@ export function createProperty(context: DetailContext, open: (id: string) => voi
       ? `Enabled for future records. Shared fields: ${rule.fields.join(', ')}. Triggers: ${rule.triggers.join(', ')}.`
       : 'Disabled. No automatic AI sharing for new records.'
   }
-  automation.append(automationStatus, button('Configure new-property AI opt-in', async () => {
-    const settings = dialog('New-property analysis opt-in', 'These defaults are inherited by future properties only. Configure creation analysis before adding a record; existing records keep their own rules.')
+  automation.append(automationStatus, button('Configure New-Property AI Opt-In', async () => {
+    const settings = dialog('New-Property Analysis Opt-In', 'These defaults are inherited by future properties only. Configure creation analysis before adding a record; existing records keep their own rules.')
     settings.body.append(el('p', 'loading', 'Loading your opt-in settings…'))
     try {
       const rule = await api<AIRule | null>('/ai-default-rule')
@@ -227,7 +227,7 @@ export function createProperty(context: DetailContext, open: (id: string) => voi
 }
 
 export async function openProperty(id: string, context: DetailContext): Promise<void> {
-  const modal = dialog('Property dossier', 'Property details, contacts and activity.')
+  const modal = dialog('Property Dossier', 'Property details, contacts and activity.')
   modal.node.classList.add('detail-dialog')
   const body = modal.body
   let detail: Detail
@@ -246,7 +246,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
   }
   const section = (title: string, description?: string) => {
     const block = el('section', 'detail-section')
-    block.append(el('h3', '', title))
+    block.append(el('h3', '', titleCase(title)))
     if (description) block.append(el('p', 'muted', description))
     return block
   }
@@ -258,7 +258,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     const title = el('div')
     title.append(el('p', 'eyebrow', 'PROPERTY DOSSIER'), el('h2', '', propertyLabel(p)))
     if (p.normalizedAddress && p.normalizedAddress !== p.enteredAddress) title.append(el('p', 'muted', `Entered: ${p.enteredAddress}`))
-    title.append(button('Reload latest record', async () => {
+    title.append(button('Reload Latest Record', async () => {
       try { await refresh(); announce('Latest record loaded. Unsaved form edits were replaced.') }
       catch (error) { showInlineError(body, error) }
     }, 'text-button'))
@@ -281,7 +281,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     const notes = section('Notes', 'Record property findings and follow-up details.')
     const noteForm = el('form', 'stack')
     const noteBody = el('textarea'); noteBody.name = 'note'; noteBody.required = true; noteBody.rows = 3; noteBody.maxLength = 10000
-    noteForm.append(label('New note', noteBody))
+    noteForm.append(label('New Note', noteBody))
     submitForm(noteForm, 'Add note', async () => {
       await api(`/properties/${encodeURIComponent(id)}/notes`, 'POST', { body: noteBody.value.trim() })
       announce('Note added.'); await refresh()
@@ -296,7 +296,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     }
     const reminders = section('Next steps', 'Reminders are delivered by the server, even when this workspace is closed.')
     reminders.append(el('p', 'muted', 'Notifications go to the original reminder creator, not the property’s creator or a later editor. Editing a shared reminder does not change its recipient. Delivery and opening its property require current access.'))
-    reminders.append(button('+ Plan a reminder', () => editReminder(id, undefined, refresh), 'button small'))
+    reminders.append(button('+ Plan A Reminder', () => editReminder(id, undefined, refresh), 'button small'))
     if (!detail.reminders.length) reminders.append(el('p', 'empty-inline', 'No reminders planned.'))
     for (const reminder of detail.reminders) {
       const card = el('article', 'reminder')
@@ -307,7 +307,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
       actions.append(button('Edit', () => editReminder(id, reminder, refresh), 'text-button'))
       for (const state of ['completed', 'cancelled'] as const) {
         if (reminder.state !== 'completed' && reminder.state !== 'cancelled') {
-          actions.append(button(state === 'completed' ? 'Mark complete' : 'Cancel', async () => {
+          actions.append(button(state === 'completed' ? 'Mark Complete' : 'Cancel', async () => {
             try {
               await api(`/properties/${encodeURIComponent(id)}/reminders/${encodeURIComponent(reminder.id)}`, 'PATCH', { state })
               announce(`Reminder ${state}.`); await refresh()
@@ -332,7 +332,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     const contacts = section('Contacts', 'Private to your account, including on shared properties.')
     for (const contact of detail.contacts ?? []) {
       const item = el('article', 'contact-match')
-      item.append(el('h3', '', contact.name || 'Unnamed contact'), el('p', 'muted', contact.relationship),
+      item.append(el('h3', '', contact.name || 'Unnamed Contact'), el('p', 'muted', contact.relationship),
         el('p', '', contact.mailingAddress || 'Mailing address not provided'),
         el('p', '', contact.phones.join(' · ') || 'No phone recorded'), el('p', '', contact.emails.join(' · ') || 'No email recorded'),
         el('p', '', contact.notes))
@@ -345,7 +345,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
   body.append(el('p', 'loading', 'Opening the dossier…'))
   try { await refresh() }
   catch (error) {
-    body.replaceChildren(el('p', 'error-text', errorMessage(error)), button('Try again', async () => {
+    body.replaceChildren(el('p', 'error-text', errorMessage(error)), button('Try Again', async () => {
       try { await refresh() } catch (retryError) { showInlineError(body, retryError) }
     }))
   }
@@ -353,14 +353,14 @@ export async function openProperty(id: string, context: DetailContext): Promise<
 
 function areaSection(property: Property): HTMLElement {
   const section = el('section', 'detail-section')
-  section.append(el('h3', '', 'Nearby public data'), el('p', 'muted', 'Choose the county containing the property. Philadelphia searches within 0.25 miles and the last two years; other counties use 500 meters. Loading shares the location with public providers and saves a search snapshot. Nearby records are not a title, flood-risk, zoning, or legal determination.'))
+  section.append(el('h3', '', 'Nearby Public Data'), el('p', 'muted', 'Choose the county containing the property. Philadelphia searches within 0.25 miles and the last two years; other counties use 500 meters. Loading shares the location with public providers and saves a search snapshot. Nearby records are not a title, flood-risk, zoning, or legal determination.'))
   const county = select('area-county', [
     { value: 'philadelphia', label: 'Philadelphia' }, { value: 'montgomery', label: 'Montgomery' },
     { value: 'bucks', label: 'Bucks' }, { value: 'delaware', label: 'Delaware' },
   ], 'philadelphia')
   const results = el('div', 'stack')
   results.setAttribute('aria-live', 'polite')
-  section.append(label('County for public data', county), button('Load nearby data', async () => {
+  section.append(label('County For Public Data', county), button('Load Nearby Data', async () => {
     results.replaceChildren(el('p', 'muted', 'Loading public sources…'))
     try {
       const area = await api<PropertyArea>(`/properties/${encodeURIComponent(property.id)}/area?county=${encodeURIComponent(county.value)}`, 'POST', {})
@@ -374,7 +374,7 @@ function areaSection(property: Property): HTMLElement {
         if (source.limited) card.append(el('p', 'muted', 'Result limit reached; additional records may exist.'))
         for (const record of source.records) {
           const item = el('details')
-          item.append(el('summary', '', String(record.address ?? record.location ?? record.parcel_number ?? 'Public record')), el('pre', 'history-values', JSON.stringify(record, null, 2)))
+          item.append(el('summary', '', String(record.address ?? record.location ?? record.parcel_number ?? 'Public Record')), el('pre', 'history-values', JSON.stringify(record, null, 2)))
           card.append(item)
         }
         results.append(card)
@@ -386,7 +386,7 @@ function areaSection(property: Property): HTMLElement {
 
 function enrichmentSection(id: string, detail: Detail, refresh: () => Promise<void>): HTMLElement {
   const section = el('section', 'detail-section')
-  section.append(el('h3', '', 'Matched public property records'),
+  section.append(el('h3', '', 'Matched Public Property Records'),
     el('p', 'muted', 'Only exact, checked parcel or street/ZIP/unit matches appear here. Source observations are separate from your CRM fields. Nearby records below are not evidence of a match.'))
   const source = detail.enrichmentSources.find(item => item.id === 'philadelphia_opa')
   if (source) {
@@ -406,33 +406,33 @@ function enrichmentSection(id: string, detail: Detail, refresh: () => Promise<vo
   section.append(jobs)
   const attributes = el('dl', 'source-attributes')
   for (const item of detail.sourceAttributes) {
-    attributes.append(el('dt', '', item.key.replace(/([A-Z])/g, ' $1')), el('dd', '', `${displayMoneyField(item.value, item.key)} · ${item.sourceId} · ${dateText(item.observedAt)}`))
+    attributes.append(el('dt', '', titleCase(item.key.replace(/([A-Z])/g, ' $1'))), el('dd', '', `${displayMoneyField(item.value, item.key)} · ${item.sourceId} · ${dateText(item.observedAt)}`))
   }
-  if (detail.sourceAttributes.length) section.append(el('h3', '', 'Source-reported attributes'), attributes)
+  if (detail.sourceAttributes.length) section.append(el('h3', '', 'Source-Reported Attributes'), attributes)
   for (const record of detail.sourceRecords) {
     const item = el('details', 'source-record')
-    item.append(el('summary', '', `OPA parcel ${record.sourceRecordId} · ${record.matchConfidence.replace('_', ' ')} · retrieved ${dateText(record.fetchedAt)}`),
+    item.append(el('summary', '', `OPA Parcel ${record.sourceRecordId} · ${titleCase(record.matchConfidence.replace('_', ' '))} · Retrieved ${dateText(record.fetchedAt)}`),
       el('p', 'muted', `Match: ${record.matchMethod.replace('_', ' ')} · source assessment: ${record.sourceUpdatedAt ?? 'not reported'}`),
       el('pre', 'history-values', JSON.stringify(record.data, null, 2)))
     section.append(item)
   }
   const actions = el('div', 'button-row')
   let key = crypto.randomUUID()
-  actions.append(button('Refresh match', async () => {
+  actions.append(button('Refresh Match', async () => {
     try {
       await api(`/properties/${encodeURIComponent(id)}/enrichment`, 'POST', { idempotencyKey: key })
       key = crypto.randomUUID()
       announce('Enrichment queued. The background worker will process it; refresh status later.')
       await refresh()
     } catch (error) { showInlineError(section, error) }
-  }, 'button small'), button('Refresh status', async () => {
+  }, 'button small'), button('Refresh Status', async () => {
     try { await refresh() } catch (error) { showInlineError(section, error) }
   }, 'text-button'))
   section.append(actions)
   const unavailable = detail.enrichmentSources.filter(item => !item.enabled)
   if (unavailable.length) {
     const details = el('details', 'source-record')
-    details.append(el('summary', '', `${unavailable.length} other sources not enabled for exact-property ingestion`))
+    details.append(el('summary', '', `${unavailable.length} Other Sources Not Enabled For Exact-Property Ingestion`))
     for (const item of unavailable) details.append(el('p', 'muted', `${item.name}: ${item.message}`))
     section.append(details)
   }
@@ -449,7 +449,7 @@ interface Member { userId: string; name: string; stamp: string; role: 'viewer' |
 
 function sharingSection(id: string, refresh: () => Promise<void>): HTMLElement {
   const section = el('section', 'detail-section')
-  section.append(el('h3', '', 'Share this property'), el('p', 'muted', 'Grant access to a known registered user by their exact stable ID. Ask them to sign in, open their profile, and copy their ID. Your creator stamp is permanent.'))
+  section.append(el('h3', '', 'Share This Property'), el('p', 'muted', 'Grant access to a known registered user by their exact stable ID. Ask them to sign in, open their profile, and copy their ID. Your creator stamp is permanent.'))
   const list = el('div', 'stack')
   list.append(el('p', 'loading', 'Loading record grants…'))
   const load = async () => {
@@ -462,12 +462,12 @@ function sharingSection(id: string, refresh: () => Promise<void>): HTMLElement {
       card.append(el('strong', '', member.name), el('p', 'preserve-lines', member.userId), stamp(member.name, member.stamp))
       const form = el('form', 'stack')
       const role = select('role', [{ value: 'viewer', label: 'Viewer — read only' }, { value: 'editor', label: 'Editor — can update this record' }], member.role)
-      form.append(label(`Access for ${member.name}`, role))
+      form.append(label(`Access For ${member.name}`, role))
       submitForm(form, 'Save role', async () => {
         await api(`/properties/${encodeURIComponent(id)}/members`, 'POST', { userId: member.userId, role: role.value })
         announce('Record access updated.'); await refresh()
       })
-      card.append(form, button('Remove access', async () => {
+      card.append(form, button('Remove Access', async () => {
         try { await api(`/properties/${encodeURIComponent(id)}/members/${encodeURIComponent(member.userId)}`, 'DELETE'); announce('Access grant removed.'); await refresh() }
         catch (error) { showInlineError(card, error) }
       }, 'text-button'))
@@ -477,14 +477,14 @@ function sharingSection(id: string, refresh: () => Promise<void>): HTMLElement {
   const form = el('form', 'stack')
   const userId = input('memberUserId'); userId.required = true; userId.maxLength = 500
   const role = select('memberRole', [{ value: 'viewer', label: 'Viewer — read only' }, { value: 'editor', label: 'Editor — can update this record' }], 'viewer')
-  form.append(label('Exact stable user ID', userId), label('Access role', role))
+  form.append(label('Exact Stable User ID', userId), label('Access Role', role))
   submitForm(form, 'Grant record access', async () => {
     await api(`/properties/${encodeURIComponent(id)}/members`, 'POST', { userId: userId.value.trim(), role: role.value })
     announce('Property access granted.'); await refresh()
   })
   section.append(list, form)
   void load().catch(error => {
-    list.replaceChildren(el('p', 'error-text', errorMessage(error)), button('Retry grants', async () => {
+    list.replaceChildren(el('p', 'error-text', errorMessage(error)), button('Retry Grants', async () => {
       try { await load() } catch (retryError) { showInlineError(list, retryError) }
     }, 'button small'))
   })
@@ -503,16 +503,16 @@ function offsetTimestamp(instant: string, timeZone: string): string {
 }
 
 function editReminder(id: string, reminder: Reminder | undefined, refresh: () => Promise<void>): void {
-  const modal = dialog(reminder ? 'Edit next step' : 'Plan a next step', 'Choose an explicit time and timezone. No guessing at daylight-saving boundaries.')
+  const modal = dialog(reminder ? 'Edit Next Step' : 'Plan A Next Step', 'Choose an explicit time and timezone. No guessing at daylight-saving boundaries.')
   const form = el('form', 'stack')
   const zoneValue = reminder?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const title = input('title', reminder?.title); title.required = true; title.maxLength = 300
   const due = input('dueAt', reminder ? offsetTimestamp(reminder.dueAt, reminder.timeZone) : '')
   due.required = true; due.placeholder = offsetTimestamp(new Date(Date.now() + 86400000).toISOString(), zoneValue)
   const zone = input('timeZone', zoneValue); zone.required = true
-  form.append(label('What needs to happen?', title),
-    label('Date and time with UTC offset', due, 'Format: YYYY-MM-DDTHH:MM±HH:MM. Example: 2026-11-05T09:00-08:00 in America/Los_Angeles. The offset must match the timezone below.'),
-    label('IANA timezone', zone, 'For example America/Vancouver, America/New_York, Europe/London, or UTC.'))
+  form.append(label('What Needs To Happen?', title),
+    label('Date And Time With UTC Offset', due, 'Format: YYYY-MM-DDTHH:MM±HH:MM. Example: 2026-11-05T09:00-08:00 in America/Los_Angeles. The offset must match the timezone below.'),
+    label('IANA Timezone', zone, 'For example America/Vancouver, America/New_York, Europe/London, or UTC.'))
   const preview = el('p', 'muted')
   const updatePreview = () => {
     try { preview.textContent = `Scheduled for ${dateText(validateReminderInstant(due.value, zone.value), zone.value)} in ${zone.value}.` }
@@ -526,7 +526,7 @@ function editReminder(id: string, reminder: Reminder | undefined, refresh: () =>
       ...['scheduled', 'completed', 'cancelled'].filter(s => reminder.state !== 'delivered' || s !== 'scheduled')
         .map(s => ({ value: s, label: s })),
     ])
-    form.append(label('Reminder status', state))
+    form.append(label('Reminder Status', state))
     if (reminder.state === 'delivered') form.append(el('p', 'muted', 'This reminder has already been delivered. Create a new reminder if you need another notification.'))
   }
   submitForm(form, 'Save reminder', async () => {
@@ -543,7 +543,7 @@ const aiFields = ['enteredAddress', 'normalizedAddress', 'verificationStatus', '
 
 function fieldChecks(title: string, selected: string[]): { node: HTMLElement; value: () => string[] } {
   const node = el('fieldset', 'check-list')
-  node.append(el('legend', '', title))
+  node.append(el('legend', '', titleCase(title)))
   const controls: HTMLInputElement[] = []
   for (const field of aiFields) {
     const check = input('ai-field', field, 'checkbox'); check.checked = selected.includes(field)
@@ -553,7 +553,7 @@ function fieldChecks(title: string, selected: string[]): { node: HTMLElement; va
     const legacy = input('ai-field', 'name', 'checkbox')
     legacy.checked = true
     controls.push(legacy)
-    node.append(label('Legacy property name (existing rules only)', legacy))
+    node.append(label('Legacy Property Name (Existing Rules Only)', legacy))
   }
   return { node, value: () => controls.filter(c => c.checked).map(c => c.value) }
 }
@@ -562,7 +562,7 @@ function ruleEditor(rule: AIRule | null, save: (rule: AIRule) => Promise<void>, 
   const form = el('form', 'stack')
   const enabled = input('enabled', '', 'checkbox'); enabled.checked = rule?.enabled ?? false
   form.append(label(defaults ? 'Enable automatic analysis for future properties' : 'Enable automatic analysis for this record', enabled))
-  const triggers = el('fieldset', 'check-list'); triggers.append(el('legend', '', 'Run when'))
+  const triggers = el('fieldset', 'check-list'); triggers.append(el('legend', '', 'Run When'))
   const checks: HTMLInputElement[] = []
   for (const trigger of ['creation', 'field_change', 'reminder']) {
     const check = input('trigger', trigger, 'checkbox'); check.checked = rule?.triggers.includes(trigger as AIRule['triggers'][number]) ?? false
@@ -604,7 +604,7 @@ function aiSection(id: string, detail: Detail, refresh: () => Promise<void>, sec
   })
   block.append(manual)
   const rules = el('details', 'rule-editor')
-  rules.append(el('summary', '', 'Automatic analysis rules'))
+  rules.append(el('summary', '', 'Automatic Analysis Rules'))
   rules.append(ruleEditor(detail.aiRule, async rule => {
     await api(`/properties/${encodeURIComponent(id)}/ai-rule`, 'PUT', rule)
     announce('Analysis rule saved.'); await refresh()
@@ -618,14 +618,14 @@ function aiSection(id: string, detail: Detail, refresh: () => Promise<void>, sec
     if (job.result) item.append(el('p', 'preserve-lines ai-result', job.result))
     if (job.error) item.append(el('p', 'error-text', job.error))
     if (job.state === 'failed' && job.attempts >= 3) item.append(el('p', 'muted', 'The three-attempt retry limit has been reached. You can request a new analysis with fresh consent.'))
-    if (job.state === 'failed' && job.attempts < 3) item.append(button('Retry analysis', async () => {
+    if (job.state === 'failed' && job.attempts < 3) item.append(button('Retry Analysis', async () => {
       try { await api(`/properties/${encodeURIComponent(id)}/ai/${encodeURIComponent(job.id)}/retry`, 'POST', {}); announce('Retry requested.'); await refresh() }
       catch (error) { showInlineError(item, error) }
     }, 'button small'))
     jobs.append(item)
   }
   if (detail.aiJobs.some(j => j.state === 'pending' || j.state === 'running')) {
-    jobs.append(button('Refresh analysis status', async () => {
+    jobs.append(button('Refresh Analysis Status', async () => {
       try { await refresh() } catch (error) { showInlineError(jobs, error) }
     }, 'button small'))
   }

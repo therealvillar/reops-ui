@@ -18,13 +18,13 @@ const failure = (message: RegExp, status = 400) => (error: unknown) =>
   error instanceof HttpError && error.status === status && message.test(error.message)
 
 test('canonical identities preserve entered units and reject missing/ambiguous numbered streets', () => {
-  assert.equal(contractAddressKey(subject), 'v1:120 N MAIN ST #4B')
+  assert.equal(contractAddressKey(subject), 'v2:120 N MAIN ST #4B|PHILADELPHIA|PA|19107')
   assert.equal(contractAddressKey({ ...subject, enteredAddress: '120 N. Main St., #4B, Philadelphia' }), contractAddressKey(subject))
   assert.notEqual(contractAddressKey({ ...subject, enteredAddress: '120 N Main St Unit 4A' }), contractAddressKey(subject))
-  assert.equal(contractAddressKey({ enteredAddress: '120 Northwest Oak Avenue', normalizedAddress: null }), 'v1:120 NW OAK AVE')
-  assert.equal(contractAddressKey({ enteredAddress: '120 North Street,', normalizedAddress: null }), 'v1:120 N ST')
-  assert.equal(contractAddressKey({ enteredAddress: '120 Main St, Miami, FL 33101', normalizedAddress: null }), 'v1:120 MAIN ST')
-  assert.equal(contractAddressKey({ enteredAddress: '120 Main St FL 2, Miami, FL 33101', normalizedAddress: '120 MAIN ST, MIAMI, FL 33101' }), 'v1:120 MAIN ST #2')
+  assert.equal(contractAddressKey({ enteredAddress: '120 Northwest Oak Avenue', normalizedAddress: null }), 'v2:120 NW OAK AVE|||')
+  assert.equal(contractAddressKey({ enteredAddress: '120 North Street,', normalizedAddress: null }), 'v2:120 N ST|||')
+  assert.equal(contractAddressKey({ enteredAddress: '120 Main St, Miami, FL 33101', normalizedAddress: null }), 'v2:120 MAIN ST|MIAMI|FL|33101')
+  assert.equal(contractAddressKey({ enteredAddress: '120 Main St FL 2, Miami, FL 33101', normalizedAddress: '120 MAIN ST, MIAMI, FL 33101' }), 'v2:120 MAIN ST #2|MIAMI|FL|33101')
   assert.equal(contractAddressKey({ ...subject, enteredAddress: '120 N Main St', addressComponents: { ...subject.addressComponents, unit: 'APT #4B' } }), contractAddressKey(subject))
   for (const enteredAddress of ['', 'Main Street', 'PO BOX 120', '120', '120 Street', '120 N Main St Unit 4 B']) {
     assert.throws(() => contractAddressKey({ enteredAddress, normalizedAddress: null }), failure(/numbered street/))
@@ -60,6 +60,37 @@ test('requires a complete street and the same adjacent unit, never substring or 
   await assert.rejects(verifyContractPdf(contractPdf([['120 N Main St Apt 9']]), noUnit), failure(/exact house number/))
   await assert.rejects(verifyContractPdf(contractPdf([['120 N Main St Louis Avenue']]), noUnit), failure(/exact house number/))
   assert.equal((await verifyContractPdf(contractPdf([['120 N Main St, Philadelphia, PA']]), noUnit)).pageCount, 1)
+})
+
+test('keys include the known locality and PDFs naming a conflicting city, state, or ZIP beside the street are rejected', async () => {
+  const philly = { enteredAddress: '120 Main St, Philadelphia, PA 19107', normalizedAddress: null }
+  assert.equal(contractAddressKey(philly), 'v2:120 MAIN ST|PHILADELPHIA|PA|19107')
+  assert.notEqual(contractAddressKey({ enteredAddress: '120 Main St, Pittsburgh, PA 15222', normalizedAddress: null }), contractAddressKey(philly))
+  assert.equal(contractAddressKey({ enteredAddress: '120 Main St, Apt 2, Philadelphia, Pennsylvania 19107', normalizedAddress: null }), 'v2:120 MAIN ST #2|PHILADELPHIA||19107')
+  for (const lines of [['120 Main St, Miami, FL 33101'], ['120 Main St, Philadelphia, PA 19103'], ['120 Main St', 'Pittsburgh, PA']]) {
+    await assert.rejects(verifyContractPdf(contractPdf([lines]), philly), failure(/conflicting city, state, or ZIP/), lines.join(' / '))
+  }
+  for (const lines of [
+    ['120 Main St, Philadelphia, PA 19107'], ['Premises: 120 Main St, in the City of Philadelphia, PA.'],
+    ['120 Main St; Buyer: Jane Doe'], ['120 Main Street', 'Miami Title Company, Seller agent'],
+  ]) assert.equal((await verifyContractPdf(contractPdf([lines]), philly)).addressKey, contractAddressKey(philly), lines.join(' / '))
+  const chestnutHill = { enteredAddress: '120 Main St', normalizedAddress: '120 MAIN ST, PHILADELPHIA, PA, 19118',
+    addressComponents: { houseNumber: '120', street: 'MAIN', streetSuffix: 'ST', city: 'PHILADELPHIA', state: 'PA', zip: '19118' } }
+  assert.equal((await verifyContractPdf(contractPdf([['120 Main St, Chestnut Hill, PA 19118']]), chestnutHill)).pageCount, 1)
+})
+
+test('recognizes a delimited subject city that starts with a direction or suffix word', async () => {
+  const westChester = { enteredAddress: '120 Main St', normalizedAddress: '120 MAIN ST, WEST CHESTER, PA, 19380',
+    addressComponents: { houseNumber: '120', street: 'MAIN', streetSuffix: 'ST', city: 'WEST CHESTER', state: 'PA', zip: '19380' } }
+  const stLouis = { enteredAddress: '120 Main St, St. Louis, MO 63101', normalizedAddress: null }
+  assert.equal((await verifyContractPdf(contractPdf([['120 Main St, West Chester, PA 19380']]), westChester)).addressKey, contractAddressKey(westChester))
+  for (const lines of [['120 Main St, Saint Louis, MO 63101'], ['120 Main Street', 'St. Louis, Missouri'], ['120 Main St, St Louis, MO']]) {
+    assert.equal((await verifyContractPdf(contractPdf([lines]), stLouis)).pageCount, 1, lines.join(' / '))
+  }
+  for (const lines of [['120 Main St W, West Chester, PA'], ['120 Main St', 'W, West Chester, PA'], ['120 Main St West Chester PA']]) {
+    await assert.rejects(verifyContractPdf(contractPdf([lines]), westChester), failure(/exact house number/), lines.join(' / '))
+  }
+  await assert.rejects(verifyContractPdf(contractPdf([['120 Main St, West Chester, PA 19380']]), { enteredAddress: '120 Main St, Chester, PA', normalizedAddress: null }), failure(/exact house number/))
 })
 
 test('rejects non-PDFs, oversized files, incomplete or damaged structure before accepting any text', async () => {

@@ -1,10 +1,11 @@
 import type { Dashboard, Detail, Property, Reminder, TileConfig } from '../shared/types'
 import { isPipelineStage, pipelineStages, stageColors, taskTypes, type PipelineStage } from '../shared/pipeline'
 import { propertyLabel } from '../shared/property'
-import { announce, api, ApiError, button, dialog, el, errorMessage, input, label, select, submitForm } from './dom'
+import { announce, api, ApiError, button, dialog, el, errorMessage, input, label, select, submitForm, titleCase } from './dom'
 import { PropertyMap } from './map'
 import { defaultView, isMappable } from './utils'
 import { taskCalendar, taskInstant } from './task-calendar'
+import { saveStage, saveStageReloadingOnConflict } from './stage-save'
 
 export const stageBadge = (stage: PipelineStage): HTMLElement => {
   const badge = el('span', 'stage-badge', stage)
@@ -50,7 +51,7 @@ export function dashboardOverview(properties: Property[], data: Dashboard, open:
   notifications.append(upcoming); overview.append(notifications)
   for (const [title, records, empty] of sections) {
     const section = el('section', 'dashboard-section')
-    section.append(el('h3', '', title), el('span', 'section-count', String(records.length)))
+    section.append(el('h3', '', titleCase(title)), el('span', 'section-count', String(records.length)))
     const list = el('div', 'dashboard-list'); list.tabIndex = 0; list.setAttribute('aria-label', title)
     for (const property of records) {
       const row = button('', () => open(property.id), 'dashboard-row')
@@ -125,8 +126,7 @@ function stageMenu(property: Property, move: (stage: PipelineStage) => unknown):
   return control
 }
 
-export const saveStage = (property: Property, stage: PipelineStage): Promise<Property> =>
-  api<Property>(`/properties/${encodeURIComponent(property.id)}`, 'PATCH', { version: property.version, stage })
+export { saveStage } from './stage-save'
 
 interface NextStepsContext {
   userId: string
@@ -158,7 +158,7 @@ export async function openNextSteps(id: string, context: NextStepsContext, targe
     if (busy) return
     busy = true
     try {
-      context.saved(await saveStage(detail.property, stage))
+      context.saved(await saveStageReloadingOnConflict(detail.property, stage, latest => { detail = latest; context.saved(latest.property) }))
       targetStage = undefined; gateMessage = ''; success = `Property moved to ${stage}.`
       await refresh(); announce(success)
     } catch (error) {
@@ -213,7 +213,7 @@ export async function openNextSteps(id: string, context: NextStepsContext, targe
     if (property.stage === 'Working' && targetStage !== 'Contracted') actions.append(taskForm())
     else {
       const followUp = el('details', 'next-step-disclosure')
-      followUp.append(el('summary', '', 'Schedule a Follow-Up'), taskForm()); actions.append(followUp)
+      followUp.append(el('summary', '', 'Schedule A Follow-Up'), taskForm()); actions.append(followUp)
     }
     const upcoming = detail.reminders.filter(task => task.state === 'scheduled' && Date.parse(task.dueAt) > Date.now())
     if (upcoming.length) {
@@ -269,7 +269,7 @@ export async function openNextSteps(id: string, context: NextStepsContext, targe
     const section = el('section', 'contract-section')
     section.append(el('h3', '', 'Verified Contract'), el('p', detail.contractVerified ? 'contract-verified' : 'muted',
       detail.contractVerified ? 'A contract matching the current property address is on file.' : 'Upload a text-based PDF containing this property’s street address. Image-only scans, unrelated addresses, and unreadable files are rejected.'))
-    if (targetStage === 'Contracted' && detail.contractVerified) section.append(button('Move to Contracted', () => move('Contracted'), 'button primary'))
+    if (targetStage === 'Contracted' && detail.contractVerified) section.append(button('Move To Contracted', () => move('Contracted'), 'button primary'))
     if (!owner) {
       section.append(el('p', 'muted', 'Only the property owner can upload or download private contracts. Ask the owner to upload the verified contract.'))
       return section

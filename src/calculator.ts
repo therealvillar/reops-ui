@@ -1,21 +1,21 @@
 import { formatCurrency, parseCurrency } from '../shared/currency'
 import { closingSources, defaultTitleRates, estimateOffer, estimateRefinance, offerRange, titleBands, titlePremium } from '../shared/offer'
-import { el, input, label, select } from './dom'
+import { el, input, label, select, titleCase } from './dom'
 import { moneyInput } from './money-input'
 
 export function offerCalculator(): HTMLElement {
   const section = el('section', 'research-budget')
   section.id = 'offer-calculator'
-  section.append(el('h3', '', 'Offer calculator'), el('p', 'muted',
+  section.append(el('h3', '', 'Offer Calculator'), el('p', 'muted',
     'Automatic buy ceiling = ARV × target percentage − repairs. The 10% offer band is 90–100% of that ceiling, never above it. Enter $100,000 or 100k; amounts format when you leave a field.'))
   const columns = el('div', 'calculator-columns'), acquisition = el('section', 'calculator-column'), rental = el('section', 'calculator-column')
-  acquisition.append(el('h4', '', 'Cash purchase')); rental.append(el('h4', '', 'Refinance & rental'))
+  acquisition.append(el('h4', '', 'Cash Purchase')); rental.append(el('h4', '', 'Refinance & Rental'))
   const controls = new Map<string, HTMLInputElement>(), monetary = new Set<string>()
   const field = (parent: HTMLElement, key: string, name: string, value: number | '' = '', hint?: string, money = true, max?: number) => {
     const control = money ? moneyInput(key, value) : input(key, String(value), 'number')
     if (money) monetary.add(key)
     else { control.min = '0'; control.step = 'any'; if (max !== undefined) control.max = String(max) }
-    controls.set(key, control); parent.append(label(name, control, hint))
+    controls.set(key, control); parent.append(label(titleCase(name), control, hint))
     return control
   }
   const fields = el('div', 'calculator-fields')
@@ -23,7 +23,7 @@ export function offerCalculator(): HTMLElement {
   field(fields, 'repairs', 'Estimated repairs')
   field(fields, 'targetPercent', 'Target ARV, %', 65, 'Typical planning range: 60–70%; editable.', false, 100)
   const buy = moneyInput('automaticBuy'); buy.readOnly = true
-  fields.append(label('Buy / offer price (automatic)', buy, 'A ceiling, not an appraisal or guaranteed assignment fee.'))
+  fields.append(label('Buy / Offer Price (Automatic)', buy, 'A ceiling, not an appraisal or guaranteed assignment fee.'))
   field(fields, 'otherClosing', 'Other acquisition closing costs', '', 'Settlement, inspections, endorsements and other fees. Enter 0 only if none.')
   field(fields, 'holding', 'Pre-refi holding costs', '', 'Total taxes, insurance, utilities and carrying costs before refi; not post-refi monthly expenses.')
   const offerOutput = el('div', 'research-offer'), resaleOutput = el('div', 'research-offer'), refiOutput = el('div', 'research-offer')
@@ -35,22 +35,22 @@ export function offerCalculator(): HTMLElement {
     parent.append(link, el('small', 'muted', `As of ${closingSources.asOf}. Editable estimates; confirm a current quote.`))
   }
   const assumptions = el('details', 'closing-assumptions')
-  assumptions.append(el('summary', '', 'Acquisition rates & fees'))
+  assumptions.append(el('summary', '', 'Acquisition Rates & Fees'))
   const tax = el('fieldset'), taxFields = el('div', 'calculator-fields')
-  tax.append(el('legend', '', 'Transfer tax'))
+  tax.append(el('legend', '', 'Transfer Tax'))
   field(taxFields, 'cityPercent', 'Philadelphia rate, %', 3.578, undefined, false, 100)
   field(taxFields, 'statePercent', 'Pennsylvania rate, %', 1, undefined, false, 100)
   const share = select('buyerShare', [{ value: '1', label: 'Buyer pays all' }, { value: '0.5', label: '50/50 with seller' }], '0.5')
-  taxFields.append(label('Tax allocation', share))
+  taxFields.append(label('Tax Allocation', share))
   field(taxFields, 'taxBasis', 'Taxable consideration', '', 'Blank follows the automatic buy price. Other transfers or assumed debt can change the tax basis.')
   tax.append(taxFields); source(tax, 'City + PA transfer tax', closingSources.transfer)
   const title = el('fieldset'), titleFields = el('div', 'calculator-fields')
-  title.append(el('legend', '', 'Buyer-paid sale title insurance'))
+  title.append(el('legend', '', 'Buyer-Paid Sale Title Insurance'))
   field(titleFields, 'titleQuote', 'Quoted premium override', '', 'Optional; blank follows the TIRBOP sale schedule at the automatic buy price.')
   field(titleFields, 'recording', 'Deed recording fee', 278.75, 'Cash purchase; excludes mortgage recording.')
   const premium = el('p', 'muted')
   const schedule = el('details'), rateFields = el('div', 'calculator-fields')
-  schedule.append(el('summary', '', 'Edit title rate schedule'))
+  schedule.append(el('summary', '', 'Edit Title Rate Schedule'))
   defaultTitleRates.forEach((rate, index) => field(rateFields, `titleRate${index}`,
     index === 0 ? 'Base premium through $30,000' : `${formatCurrency(titleBands[index - 1])} to ${Number.isFinite(titleBands[index]) ? formatCurrency(titleBands[index]) : 'above'}: per $1,000 or fraction`, rate))
   schedule.append(rateFields); title.append(titleFields, premium, schedule)
@@ -58,7 +58,7 @@ export function offerCalculator(): HTMLElement {
   source(title, 'Philadelphia recording fees', closingSources.recording)
   assumptions.append(tax, title)
   const resale = el('details', 'closing-assumptions')
-  resale.append(el('summary', '', 'Resale comparison (not the rental scenario)'))
+  resale.append(el('summary', '', 'Resale Comparison (Not The Rental Scenario)'))
   field(resale, 'selling', 'Resale-only selling costs', '', 'Commissions, resale transfer tax and exit fees; excluded from cash invested in the hold/refi scenario.')
   resale.append(resaleOutput)
   acquisition.append(fields, offerOutput, assumptions, resale)
@@ -69,7 +69,7 @@ export function offerCalculator(): HTMLElement {
   field(refiFields, 'refiCosts', 'Total refinance costs', '', 'Your lender, refi title, recording and other fees. Not the acquisition sale-rate schedule; enter 0 only if none.')
   field(refiFields, 'monthlyOperating', 'Monthly operating costs', '', 'Post-refi taxes, insurance, maintenance, capital reserves, management and HOA; exclude debt service and vacancy.')
   const refiAssumptions = el('details', 'closing-assumptions'), financing = el('div', 'calculator-fields')
-  refiAssumptions.append(el('summary', '', 'Refinance & rental assumptions'))
+  refiAssumptions.append(el('summary', '', 'Refinance & Rental Assumptions'))
   field(financing, 'ltvPercent', 'Refinance LTV, %', 75, undefined, false, 100)
   field(financing, 'aprPercent', 'Mortgage APR, %', 7.5, undefined, false, 100)
   const term = field(financing, 'termYears', 'Mortgage term, years', 30, undefined, false, 50); term.min = '1'; term.step = '1'
@@ -90,7 +90,7 @@ export function offerCalculator(): HTMLElement {
     const list = el('dl', 'offer-breakdown')
     for (const [name, amount, total] of values) {
       const row = el('div', total ? 'total' : '')
-      row.append(el('dt', '', name), el('dd', '', amount)); list.append(row)
+      row.append(el('dt', '', titleCase(name)), el('dd', '', amount)); list.append(row)
     }
     parent.append(list)
   }
