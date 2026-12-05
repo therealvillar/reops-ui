@@ -1,11 +1,11 @@
 import { orderedResearchColumns, researchFields, researchLabels, type ResearchKind } from '../shared/research-data'
 import type { AreaSource } from '../shared/types'
-import { announce, button, el, errorMessage } from './dom'
+import { announce, button, el, errorMessage, titleCase } from './dom'
 import { displayMoneyField } from '../shared/currency'
 
 export function researchTable(source: AreaSource, saved: string[] | undefined, save: (kind: ResearchKind, columns: string[]) => Promise<void>): HTMLElement {
   const details = el('details', 'record-source')
-  details.append(el('summary', '', `${source.kind ? researchLabels[source.kind] : source.name.replace('Philadelphia ', '')} · ${source.status === 'ok' ? `${source.records.length}${source.limited ? '+' : ''}` : source.status}`),
+  details.append(el('summary', '', titleCase(`${source.kind ? researchLabels[source.kind] : source.name.replace('Philadelphia ', '')} · ${source.status === 'ok' ? `${source.records.length}${source.limited ? '+' : ''}` : source.status}`)),
     el('p', 'muted', source.message))
   const link = el('a', 'research-source-link', 'Open official source')
   link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer'
@@ -15,7 +15,7 @@ export function researchTable(source: AreaSource, saved: string[] | undefined, s
     const scroller = el('div', 'table-scroll'), table = el('table', 'property-table')
     const columns = [...new Set(source.records.flatMap(record => Object.keys(record)))]
     const head = el('thead'), heading = el('tr'), body = el('tbody')
-    for (const column of columns) { const cell = el('th', '', column.replaceAll('_', ' ')); cell.scope = 'col'; heading.append(cell) }
+    for (const column of columns) { const cell = el('th', '', titleCase(column.replaceAll('_', ' '))); cell.scope = 'col'; heading.append(cell) }
     head.append(heading)
     for (const record of source.records) {
       const row = el('tr')
@@ -28,7 +28,7 @@ export function researchTable(source: AreaSource, saved: string[] | undefined, s
   const kind = source.kind
   let columns = orderedResearchColumns(kind, saved)
   const order = el('details', 'column-order')
-  order.append(el('summary', '', 'Reorder columns'))
+  order.append(el('summary', '', 'Reorder Columns'))
   const items = el('div', 'column-order-list')
   const feedback = el('p', 'muted'); feedback.setAttribute('role', 'status')
   const scroller = el('div', 'table-scroll')
@@ -54,7 +54,7 @@ export function researchTable(source: AreaSource, saved: string[] | undefined, s
     const table = el('table', 'property-table research-table')
     table.append(el('caption', 'sr-only', `${source.scope === 'subject' ? 'Subject history' : 'Nearby records'}: ${source.name}`))
     const head = el('thead'), heading = el('tr')
-    for (const column of columns) { const cell = el('th', '', researchFields[kind][column]); cell.scope = 'col'; heading.append(cell) }
+    for (const column of columns) { const cell = el('th', '', titleCase(researchFields[kind][column])); cell.scope = 'col'; heading.append(cell) }
     head.append(heading)
     const body = el('tbody')
     for (const record of source.records) {
@@ -75,7 +75,7 @@ export function researchTable(source: AreaSource, saved: string[] | undefined, s
       focusable?.focus()
     }
   }
-  const saveButton = button('Save column order as default', async () => {
+  const saveButton = button('Save Column Order As Default', async () => {
     saveButton.disabled = true
     try { await save(kind, [...columns]); feedback.textContent = 'Default column order saved to your account.'; announce(feedback.textContent) }
     catch (error) { feedback.textContent = `Could not save column order: ${errorMessage(error)}` }

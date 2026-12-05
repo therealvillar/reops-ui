@@ -10,6 +10,7 @@ CREATE TABLE property_documents (
   id TEXT PRIMARY KEY,
   property_id TEXT NOT NULL REFERENCES properties(id),
   owner_id TEXT NOT NULL REFERENCES users(id),
+  storage_scope TEXT NOT NULL CHECK(length(storage_scope) BETWEEN 1 AND 300),
   r2_key TEXT NOT NULL UNIQUE,
   filename TEXT NOT NULL,
   size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 5242880),
@@ -18,7 +19,7 @@ CREATE TABLE property_documents (
   created_at TEXT NOT NULL,
   verified_at TEXT NOT NULL
 );
-CREATE INDEX property_documents_match ON property_documents(property_id,owner_id,verified_address);
+CREATE INDEX property_documents_match ON property_documents(property_id,owner_id,storage_scope,verified_address);
 CREATE TRIGGER documents_owner BEFORE INSERT ON property_documents
 WHEN NOT EXISTS(SELECT 1 FROM properties WHERE id=NEW.property_id AND owner_id=NEW.owner_id)
 BEGIN SELECT RAISE(ABORT,'document owner must own the property'); END;
@@ -55,4 +56,36 @@ CREATE TRIGGER reminder_updated_history AFTER UPDATE ON reminders BEGIN
     json_object('id',OLD.id,'title',OLD.title,'dueAt',OLD.due_at,'timeZone',OLD.time_zone,'state',OLD.state,'taskType',OLD.task_type,'notes',OLD.task_notes),
     json_object('id',NEW.id,'title',NEW.title,'dueAt',NEW.due_at,'timeZone',NEW.time_zone,'state',NEW.state,'taskType',NEW.task_type,'notes',NEW.task_notes)
   FROM users u WHERE u.id=NEW.updated_by;
+END;
+-- AI jobs read the authoritative stage column; migrated rows have no $.stage in data.
+DROP TRIGGER ai_creation_rule;
+CREATE TRIGGER ai_creation_rule AFTER INSERT ON properties BEGIN
+  INSERT INTO ai_rules(property_id,owner_id,rule_json,updated_by)
+  SELECT NEW.id,NEW.owner_id,p.default_ai_rule,NEW.creator_id FROM preferences p
+  WHERE p.owner_id=NEW.owner_id AND p.default_ai_rule IS NOT NULL;
+  INSERT OR IGNORE INTO ai_jobs(id,property_id,owner_id,fields,payload,trigger,event_key,requested_by,updated_by)
+  SELECT lower(hex(randomblob(16))),NEW.id,NEW.owner_id,json_extract(p.default_ai_rule,'$.fields'),json_set(NEW.data,'$.stage',NEW.stage),
+    'creation','creation:' || NEW.id,NEW.creator_id,NEW.creator_id
+  FROM preferences p WHERE p.owner_id=NEW.owner_id AND json_extract(p.default_ai_rule,'$.enabled')=1
+    AND EXISTS(SELECT 1 FROM json_each(p.default_ai_rule,'$.triggers') WHERE value='creation');
+END;
+DROP TRIGGER ai_property_change;
+CREATE TRIGGER ai_property_change AFTER UPDATE ON properties BEGIN
+  INSERT OR IGNORE INTO ai_jobs(id,property_id,owner_id,fields,payload,trigger,event_key,requested_by,updated_by)
+  SELECT lower(hex(randomblob(16))),NEW.id,NEW.owner_id,json_extract(r.rule_json,'$.fields'),json_set(NEW.data,'$.stage',NEW.stage),
+    'field_change','change:' || NEW.id || ':' || NEW.version,NEW.updated_by,NEW.updated_by
+  FROM ai_rules r WHERE r.property_id=NEW.id AND json_extract(r.rule_json,'$.enabled')=1
+    AND EXISTS(SELECT 1 FROM json_each(r.rule_json,'$.triggers') WHERE value='field_change')
+    AND EXISTS(SELECT 1 FROM json_each(r.rule_json,'$.watchedFields') f
+      WHERE json_extract(json_set(OLD.data,'$.stage',OLD.stage),'$.' || f.value) IS NOT json_extract(json_set(NEW.data,'$.stage',NEW.stage),'$.' || f.value));
+END;
+DROP TRIGGER ai_reminder_delivery;
+CREATE TRIGGER ai_reminder_delivery AFTER UPDATE OF state ON reminders
+WHEN NEW.state='delivered' AND OLD.state='scheduled' BEGIN
+  INSERT OR IGNORE INTO ai_jobs(id,property_id,owner_id,fields,payload,trigger,event_key,requested_by,updated_by)
+  SELECT lower(hex(randomblob(16))),NEW.property_id,NEW.owner_id,json_extract(r.rule_json,'$.fields'),json_set(p.data,'$.stage',p.stage),
+    'reminder','reminder:' || NEW.id,NEW.updated_by,NEW.updated_by
+  FROM ai_rules r JOIN properties p ON p.id=r.property_id
+  WHERE r.property_id=NEW.property_id AND json_extract(r.rule_json,'$.enabled')=1
+    AND EXISTS(SELECT 1 FROM json_each(r.rule_json,'$.triggers') WHERE value='reminder');
 END;

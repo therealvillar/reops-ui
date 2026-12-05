@@ -17,7 +17,7 @@ import { formatCurrency, parseCurrency } from '../shared/currency'
 import { textPdf } from './contract-fixture'
 import { MAX_CONTRACT_BYTES } from '../worker/contract-pdf'
 import { pipelineStages } from '../shared/pipeline'
-import { uploadContract } from '../worker/contracts'
+import { listContracts, uploadContract, verifiedContract } from '../worker/contracts'
 import { HttpError } from '../worker/validation'
 
 let mf: Miniflare, db: D1Database, env: Env
@@ -67,7 +67,7 @@ async function upstream(request: Request): Promise<Response> {
     if (query === 'Retry match') return Response.json({ result: { addressMatches: [
       { matchedAddress: '456 OAK ST, SPRINGFIELD, NY, 12345', coordinates: { x: -72.3, y: 41.2 } },
     ] } })
-    if (query === 'Single match') return Response.json({ result: { addressMatches: [
+    if (query === 'Single match' || query === '456 Oak Street') return Response.json({ result: { addressMatches: [
       { matchedAddress: '456 OAK ST, SPRINGFIELD, NY, 12345', coordinates: { x: -72.3, y: 41.2 },
         addressComponents: { fromAddress: '456', toAddress: '456', streetName: 'OAK', suffixType: 'ST', city: 'SPRINGFIELD', state: 'NY', zip: '12345' } },
     ] } })
@@ -1210,6 +1210,32 @@ test('name-only automatic AI consent does not share the address of a property wi
   }
 })
 
+test('automatic AI snapshots and stage watches read the authoritative stage column', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => upstream(new Request(input, init))) as typeof fetch
+  const previousRule = (await api('ai-default-rule')).data
+  try {
+    assert.equal((await api('ai-default-rule', 'PUT', { enabled: true, triggers: ['creation', 'field_change'], watchedFields: ['stage'], fields: ['stage'] })).status, 200)
+    const property = await createProperty('Stage-aware AI')
+    const jobs = async () => (await db.prepare('SELECT trigger,payload FROM ai_jobs WHERE property_id=? ORDER BY created_at,id').bind(property.id).all<{ trigger: string; payload: string }>()).results
+    assert.deepEqual((await jobs()).map(job => [job.trigger, JSON.parse(job.payload).stage]), [['creation', 'Working']])
+    await db.prepare("UPDATE properties SET data=json_remove(data,'$.stage') WHERE id=?").bind(property.id).run()
+    assert.equal((await jobs()).length, 1, 'a migrated row without $.stage keeps its stage')
+    const tagged = await api<Property>(`properties/${property.id}`, 'PATCH', { version: property.version, tags: ['stage-neutral'] })
+    assert.equal(tagged.status, 200)
+    assert.equal((await jobs()).length, 1, 'a non-stage edit is not reported as a stage change')
+    await db.prepare("UPDATE properties SET data=json_remove(data,'$.stage') WHERE id=?").bind(property.id).run()
+    assert.equal((await api(`properties/${property.id}`, 'PATCH', { version: tagged.data.version, stage: 'Dead' })).status, 200)
+    assert.deepEqual((await jobs()).map(job => [job.trigger, JSON.parse(job.payload).stage]), [['creation', 'Working'], ['field_change', 'Dead']])
+    aiCalls = []
+    await processJobs(env)
+    assert.deepEqual(aiCalls.map(call => call.record), [{ stage: 'Working' }, { stage: 'Dead' }])
+  } finally {
+    globalThis.fetch = originalFetch
+    await api('ai-default-rule', 'PUT', previousRule)
+  }
+})
+
 test('oversized AI provider streams are cancelled before full buffering or decoding', async () => {
   const originalFetch = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => upstream(new Request(input, init))) as typeof fetch
@@ -1748,6 +1774,54 @@ test('raw PDF uploads retain origin protections and cannot widen the JSON mutati
   await assert.rejects(uploadContract(request(), { ...env, CONTRACTS: bucket as unknown as R2Bucket }, { ...property, version: property.version + 1 }, user),
     error => error instanceof HttpError && error.status === 409)
   assert.equal((await bucket.list()).objects.length, count, 'metadata conflict removes the unreferenced R2 object')
+})
+
+test('branch Preview contracts stay in their own storage scope although Previews share the production database', async () => {
+  const property = await createProperty('Preview contract', { enteredAddress: 'Single match' })
+  const preview = { ...env, APP_ORIGIN: origin, PREVIEW_WORKER_HOSTNAME: 'reops-ui.example.workers.dev', CONTRACTS: await mf.getR2Bucket('CONTRACTS') as unknown as R2Bucket }
+  const stored = await uploadContract(new Request(`${origin}/api/properties/${property.id}/contracts`, {
+    method: 'POST', headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'preview.pdf' }, body: textPdf('Agreement for 456 Oak Street, Springfield NY 12345.'),
+  }), preview, property, user)
+  assert.equal(await verifiedContract(preview, property), true)
+  assert.deepEqual((await listContracts(preview, property, user)).map(contract => contract.id), [stored.id])
+  const path = `properties/${property.id}`
+  const detail = (await api<Detail>(path)).data
+  assert.equal(detail.contractVerified, false)
+  assert.deepEqual(detail.contracts, [])
+  assert.equal((await api(`${path}/contracts/${stored.id}`)).status, 404)
+  assert.equal((await api(path, 'PATCH', { version: property.version, stage: 'Contracted' })).status, 422)
+})
+
+test('scheduled geocoding keeps a contracted address when the new geocode would invalidate its verified contract', async () => {
+  const draft = await createProperty('Contracted draft', { enteredAddress: '' })
+  await db.prepare("UPDATE properties SET data=json_set(data,'$.enteredAddress',?) WHERE id=?").bind('456 Oak Street', draft.id).run()
+  const path = `properties/${draft.id}`
+  let property = (await api<Detail>(path)).data.property
+  assert.equal(property.verificationStatus, 'unverified')
+  assert.equal((await contractUpload(property, textPdf('Purchase agreement for 456 Oak Street.'))).status, 201)
+  const contracted = await api<Property>(path, 'PATCH', { version: property.version, stage: 'Contracted' })
+  assert.equal(contracted.status, 200, JSON.stringify(contracted.data))
+  property = contracted.data
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => upstream(new Request(input, init))) as typeof fetch
+  try {
+    for (let run = 0; run < 2; run++) {
+      let work!: Promise<unknown>
+      await worker.scheduled({} as ScheduledController, { ...env, APP_ORIGIN: origin }, { waitUntil(promise) { work = promise } } as ExecutionContext)
+      // Earlier tests keep provider-failure drafts queued; those retries may reject while this row is still processed.
+      await work.catch(error => assert.match(String(error), /geocoding unavailable/))
+    }
+  } finally { globalThis.fetch = originalFetch }
+  const held = (await api<Detail>(path)).data
+  assert.equal(held.contractVerified, true)
+  assert.equal(held.property.stage, 'Contracted')
+  assert.equal(held.property.enteredAddress, '456 Oak Street')
+  assert.equal(held.property.normalizedAddress, property.normalizedAddress)
+  assert.equal(held.property.latitude, property.latitude)
+  assert.equal(held.property.verificationStatus, 'failed')
+  assert.match(held.property.verificationMessage, /verified contract/)
+  assert.equal(held.property.updatedBy, 'system:geocoder')
+  assert.equal(held.property.version, property.version + 1, 'the held state leaves the retry queue')
 })
 
 test('follow-up tasks feed the dashboard and cron notifications without changing the property stage', async () => {

@@ -1,6 +1,6 @@
 import type { AddressCandidate, PropertyResearch, SavedView, TileConfig } from '../shared/types'
 import { researchKinds, researchLabels, type ResearchKind } from '../shared/research-data'
-import { announce, api, button, el, errorMessage, input, label, select } from './dom'
+import { announce, api, button, el, errorMessage, input, label, select, titleCase } from './dom'
 import { offerCalculator } from './calculator'
 import { PropertyMap } from './map'
 import { researchPrefill, type PropertyPrefill } from './research-prefill'
@@ -34,7 +34,7 @@ export class ResearchWorkspace {
   private candidates = el('div', 'research-candidates')
   private results = el('div')
   private sequence = 0
-  private submit = el('button', 'button primary', 'Research property')
+  private submit = el('button', 'button primary', 'Research Property')
   private addressToken?: string
   private map?: PropertyMap
 
@@ -113,13 +113,13 @@ export class ResearchWorkspace {
     const result = this.result!
     const header = el('div', 'research-heading'), title = el('div'), controls = el('div', 'button-row')
     title.append(el('h2', '', result.location.normalizedAddress ?? result.enteredAddress), el('p', 'muted', `Entered: ${result.enteredAddress}`))
-    controls.append(button('Add property', () => this.options.add(researchPrefill(result, this.addressToken)), 'button primary'),
-      button('Clear research', () => { this.sequence++; this.clear(); this.panel.hidden = true }, 'text-button'))
+    controls.append(button('Add Property', () => this.options.add(researchPrefill(result, this.addressToken)), 'button primary'),
+      button('Clear Research', () => { this.sequence++; this.clear(); this.panel.hidden = true }, 'text-button'))
     header.append(title, controls)
     const grid = el('div', 'research-grid research-with-calculator')
     grid.append(this.subject(result), offerCalculator())
     const history = el('section', 'research-activity')
-    history.append(el('h3', '', 'Subject history'), el('p', 'muted',
+    history.append(el('h3', '', 'Subject History'), el('p', 'muted',
       'Matched by OPA account, not proximity. Latest 25 records per feed, including active and past licenses. Verify the unit and current status.'))
     const sources = el('div', 'research-sources')
     for (const source of result.subjectSources ?? []) sources.append(researchTable(source, source.kind ? this.options.preferences().researchColumns?.[source.kind] : undefined, this.options.saveColumns))
@@ -127,10 +127,10 @@ export class ResearchWorkspace {
     history.append(sources, el('p', 'research-limits',
       'RTT lists recorded document parties, not current contact addresses, loan balances or interest rates. A mortgage record alone does not establish a refinance. Permits describe approved scope, not verified completion; license and violation status may lag.'))
     const nearby = el('section', 'research-activity')
-    nearby.append(el('h3', '', 'Nearby records'), el('p', 'muted',
+    nearby.append(el('h3', '', 'Nearby Records'), el('p', 'muted',
       `${result.area.county[0].toUpperCase()}${result.area.county.slice(1)} · ${(result.area.radiusMeters / 1609.344).toFixed(2)} mi radius · ${result.area.cutoff?.slice(0, 10) ?? 'No date filter'} to ${result.area.fetchedAt.slice(0, 10)}. Up to 25 nearest records per type, not area totals or comparable sales.`))
     const filters = el('fieldset', 'research-map-filters')
-    filters.append(el('legend', '', 'Show record types on map'))
+    filters.append(el('legend', '', 'Show Record Types On Map'))
     const enabled = new Set<ResearchKind>(researchKinds)
     for (const kind of researchKinds) {
       const source = result.area.sources.find(source => source.kind === kind)
@@ -156,16 +156,16 @@ export class ResearchWorkspace {
 
   private subject(result: PropertyResearch): HTMLElement {
     const section = el('section', 'research-subject')
-    section.append(el('h3', '', 'Property details'), el('p', 'muted', result.assessment.message))
+    section.append(el('h3', '', 'Property Details'), el('p', 'muted', result.assessment.message))
     if (result.assessment.data) {
       const facts = el('dl', 'research-facts')
       for (const [key, name] of Object.entries(names)) {
         const value = result.assessment.data[key], row = el('div')
         const display = displayMoneyField(value, key)
-        row.append(el('dt', '', name), el('dd', '', display)); facts.append(row)
+        row.append(el('dt', '', titleCase(name)), el('dd', '', display)); facts.append(row)
       }
       const mailing = el('div', 'full-width'), address = researchPrefill(result).attributes['Tax mailing address']
-      mailing.append(el('dt', '', 'Tax billing / mailing address'), el('dd', '', address ? String(address) : 'Not reported')); facts.append(mailing)
+      mailing.append(el('dt', '', 'Tax Billing / Mailing Address'), el('dd', '', address ? String(address) : 'Not reported')); facts.append(mailing)
       section.append(facts)
     } else section.append(el('p', 'research-subject-status', 'No exact subject record. No value or owner is inferred from nearby properties.'))
     const link = el('a', 'research-source-link', 'Verify in Philadelphia Property App')

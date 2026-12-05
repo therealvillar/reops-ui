@@ -5,7 +5,7 @@ export function contactEditor(initial: ContactDraft[] = []): { node: HTMLElement
   const node = el('section', 'contact-editor stack')
   node.append(el('h3', '', 'Contacts'), el('p', 'muted', 'Private to your account. Review public-source names and mailing addresses. Add phones and emails manually; no skip-trace service is used. Matches are suggestions, never automatic merges.'))
   const rows = new Map<HTMLElement, () => ContactDraft>()
-  const addButton = button('Add contact', () => add(), 'button small')
+  const addButton = button('Add Contact', () => add(), 'button small')
   const add = (draft?: ContactDraft) => {
     if (rows.size >= CONTACT_LIMITS.contacts) return
     const row = el('fieldset', 'contact-fields')
@@ -33,13 +33,13 @@ export function contactEditor(initial: ContactDraft[] = []): { node: HTMLElement
           const item = el('div', 'contact-match')
           item.append(el('strong', '', contact.name), el('p', '', contact.mailingAddress),
             el('p', '', [...contact.phones, ...contact.emails].join(' · ') || 'No saved phone or email'),
-            button('Use existing contact', () => {
+            button('Use Existing Contact', () => {
               existingId = contact.id; sequence++
               name.value = contact.name; mailing.value = contact.mailingAddress
               phones.value = contact.phones.join('; '); emails.value = contact.emails.join('; ')
               for (const control of [name, mailing, phones, emails]) control.readOnly = true
               matches.replaceChildren(el('p', '', 'Existing contact selected. Saved contact details will not be overwritten.'),
-                button('Create a separate contact instead', () => {
+                button('Create A Separate Contact Instead', () => {
                   existingId = undefined
                   for (const control of [name, mailing, phones, emails]) control.readOnly = false
                   matches.replaceChildren(el('p', 'muted', 'A separate contact will be created. Review its details.'))
@@ -48,16 +48,16 @@ export function contactEditor(initial: ContactDraft[] = []): { node: HTMLElement
           matches.append(item)
         }
       } catch (error) {
-        if (sequence === request) matches.replaceChildren(el('p', 'error-text', `Contact lookup failed: ${errorMessage(error)}`), button('Retry matches', lookup, 'text-button'))
+        if (sequence === request) matches.replaceChildren(el('p', 'error-text', `Contact lookup failed: ${errorMessage(error)}`), button('Retry Matches', lookup, 'text-button'))
       }
     }
     for (const control of [name, mailing]) control.addEventListener('input', () => {
       sequence++; matches.replaceChildren(); clearTimeout(timer); timer = setTimeout(() => { void lookup() }, 350)
     })
     const fields = el('div', 'contact-grid')
-    fields.append(label('Name', name), label('Mailing address', mailing), label('Phone(s)', phones, 'Separate numbers with semicolons.'),
-      label('Email(s)', emails, 'Separate addresses with semicolons.'), label('Relationship', relationship), label('Contact notes', notes))
-    row.append(fields, matches, button('Remove contact', () => { sequence++; clearTimeout(timer); rows.delete(row); row.remove(); addButton.disabled = false }, 'text-button'))
+    fields.append(label('Name', name), label('Mailing Address', mailing), label('Phone(s)', phones, 'Separate numbers with semicolons.'),
+      label('Email(s)', emails, 'Separate addresses with semicolons.'), label('Relationship', relationship), label('Contact Notes', notes))
+    row.append(fields, matches, button('Remove Contact', () => { sequence++; clearTimeout(timer); rows.delete(row); row.remove(); addButton.disabled = false }, 'text-button'))
     const split = (value: string) => value.split(';').map(part => part.trim()).filter(Boolean)
     rows.set(row, () => ({
       ...(existingId ? { existingId } : { name: name.value, mailingAddress: mailing.value, phones: split(phones.value), emails: split(emails.value) }),

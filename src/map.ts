@@ -145,7 +145,7 @@ export class PropertyMap {
         marker.bindPopup(() => {
           const popup = el('div', 'cluster-list')
           popup.append(el('strong', '', `${points.length} nearby locations`))
-          popup.append(button('Zoom to group', () => this.map.fitBounds(L.latLngBounds(points.map(p => [p.latitude, p.longitude])), { maxZoom: 18, padding: [30, 30] }), 'button small'))
+          popup.append(button('Zoom To Group', () => this.map.fitBounds(L.latLngBounds(points.map(p => [p.latitude, p.longitude])), { maxZoom: 18, padding: [30, 30] }), 'button small'))
           for (const item of points.slice(0, 100)) {
             popup.append(item.propertyId
               ? button(item.label, () => this.select(item.propertyId!), 'text-button')

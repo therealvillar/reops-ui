@@ -5,7 +5,7 @@ import { authenticate, protectOrigin } from './auth'
 import { addressSelection, backfillAddresses, geocodeAddress, savedAddress, searchAddress } from './address'
 import { propertyArea, recordArea, subjectActivity } from './area'
 import { contactInsertStatements, findContactMatches, propertyContacts, validateContacts } from './contacts'
-import { downloadContract, listContracts, uploadContract, verifiedContract } from './contracts'
+import { contractStorageScope, downloadContract, listContracts, uploadContract, verifiedContract } from './contracts'
 import { contractAddressKey } from './contract-pdf'
 import { enqueueManual, jobModel, processJobs, requireAI, scheduledWork, type JobRow } from './ai'
 import { enqueueRefresh, enrichmentSources, jobInsert, processEnrichmentJobs, propertyEnrichment, researchAssessment, scheduleEnrichment } from './enrichment'
@@ -288,9 +288,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         next.version++; next.updatedBy = user.id; next.updatedAt = new Date().toISOString()
         const statement = env.DB.prepare(`UPDATE properties SET bin_id=?,stage=?,updated_by=?,updated_at=?,version=?,data=?
           WHERE id=? AND owner_id=? AND version=? AND (owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=properties.id AND m.user_id=? AND m.role='editor'))
-          AND (?!='Contracted' OR EXISTS(SELECT 1 FROM property_documents d WHERE d.property_id=properties.id AND d.owner_id=properties.owner_id AND d.verified_address=?))
+          AND (?!='Contracted' OR EXISTS(SELECT 1 FROM property_documents d WHERE d.property_id=properties.id AND d.owner_id=properties.owner_id AND d.storage_scope=? AND d.verified_address=?))
           RETURNING id,owner_id,version,data,stage`)
-          .bind(next.binId, next.stage, user.id, next.updatedAt, next.version, JSON.stringify(next), id, p.creatorId, b.version, user.id, user.id, next.stage, contractKey)
+          .bind(next.binId, next.stage, user.id, next.updatedAt, next.version, JSON.stringify(next), id, p.creatorId, b.version, user.id, user.id, next.stage, contractStorageScope(env), contractKey)
         const job = next.normalizedAddress !== p.normalizedAddress ? jobInsert(env, next, user.id, `address:${id}:${next.version}`, { afterUpdate: true }) : null
         const updated = job
           ? (await env.DB.batch([statement, job]))[0].results[0] as PropertyRow | undefined

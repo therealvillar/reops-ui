@@ -10,7 +10,8 @@ const PARSE_TIMEOUT_MS = 15_000
 
 type Subject = Pick<Property, 'enteredAddress' | 'normalizedAddress' | 'addressComponents'>
 type Token = { value: string; start: number; end: number }
-type Address = { street: string[]; unit: string | null; locality: string[] }
+type Locality = { city: string[]; state: string | null; zip: string | null }
+type Address = { street: string[]; unit: string | null; locality: Locality }
 
 const aliases = new Map<string, string>()
 for (const group of [
@@ -28,6 +29,11 @@ const directions = new Set(['N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW'])
 const unitMarkers = new Set(['#', 'APT', 'STE', 'UNIT', 'FLOOR'])
 const suffixes = new Set([...aliases.values()].filter(word => !directions.has(word) && !unitMarkers.has(word)))
 const houseNumber = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/
+const zipCode = /^\d{5}(?:-\d{4})?$/
+const states = new Set(('AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND ' +
+  'OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR GU VI AS MP').split(' '))
+const cityAliases = new Map([['SAINT', 'ST'], ['FORT', 'FT'], ['MOUNT', 'MT']])
+const noLocality = (): Locality => ({ city: [], state: null, zip: null })
 const invalidSubject = () => new HttpError(400, 'Add a complete, unambiguous numbered street address and unit to the property before uploading a contract.')
 
 function tokenize(value: string): { text: string; tokens: Token[] } {
@@ -41,6 +47,8 @@ function tokenize(value: string): { text: string; tokens: Token[] } {
   })) }
 }
 const canonical = (value: string) => aliases.get(value) ?? value
+const cityWord = (value: string) => { const word = canonical(value); return cityAliases.get(word) ?? word }
+const delimiter = (gap: string) => /[,\n;:()]/.test(gap)
 function unitAt(tokens: Token[], index: number): { unit: string; end: number } | null {
   if (!tokens[index] || !unitMarkers.has(canonical(tokens[index].value))) return null
   let next = index + 1
@@ -59,7 +67,7 @@ function explicitUnits(value: string, locality?: string): string[] {
     const unit = unitAt(tokens, index)
     if (!unit) throw invalidSubject()
     const next = tokens[unit.end]
-    if (next && !/[,\n;]/.test(text.slice(tokens[unit.end - 1].end, next.start)) && canonical(next.value) !== locality) throw invalidSubject()
+    if (next && !/[,\n;]/.test(text.slice(tokens[unit.end - 1].end, next.start)) && cityWord(next.value) !== locality) throw invalidSubject()
     result.push(unit.unit)
     index = unit.end - 1
   }
@@ -86,7 +94,23 @@ function sourceAddress(value: string): Address {
   if (street.some(word => word === '#') || street.slice(1).some(word => /^\d{5}(?:-\d{4})?$/.test(word))) throw invalidSubject()
   const units = explicitUnits(value)
   if (new Set(units).size > 1) throw invalidSubject()
-  return { street, unit: units[0] ?? null, locality: comma < 0 ? [] : tokens.filter(token => token.start > comma).map(token => canonical(token.value)) }
+  return { street, unit: units[0] ?? null, locality: parsedLocality(text, tokens, comma) }
+}
+
+/** City, state and ZIP from the comma-delimited tail of a one-line address, ignoring a leading unit segment. */
+function parsedLocality(text: string, tokens: Token[], comma: number): Locality {
+  if (comma < 0) return noLocality()
+  let rest = tokens.filter(token => token.start > comma)
+  const unit = unitAt(rest, 0)
+  if (unit) rest = rest.slice(unit.end)
+  const locality = noLocality()
+  if (rest.length && zipCode.test(rest.at(-1)!.value)) locality.zip = rest.pop()!.value.slice(0, 5)
+  if (rest.length && states.has(rest.at(-1)!.value)) locality.state = rest.pop()!.value
+  // Only the first segment names the city, so a spelled-out state in a later segment is not mistaken for part of it.
+  const segment = rest.findIndex((token, index) => index > 0 && delimiter(text.slice(rest[index - 1].end, token.start)))
+  const city = segment < 0 ? rest : rest.slice(0, segment)
+  if (city.length <= 6 && city.every(token => /^[A-Z]+(?:-[A-Z]+)*$/.test(token.value))) locality.city = city.map(token => cityWord(token.value))
+  return locality
 }
 
 function subjectAddress(subject: Subject): Address {
@@ -96,12 +120,16 @@ function subjectAddress(subject: Subject): Address {
     : null
   const address = sourceAddress(structured || subject.normalizedAddress?.trim() || subject.enteredAddress)
   if (structured && subject.normalizedAddress?.trim() && sourceAddress(subject.normalizedAddress).street.join(' ') !== address.street.join(' ')) throw invalidSubject()
-  const locality = parts?.city ? tokenize(parts.city).tokens.map(token => canonical(token.value)) : address.locality
+  const locality = parts?.city || parts?.state || parts?.zip ? {
+    city: parts.city ? tokenize(parts.city).tokens.map(token => cityWord(token.value)) : [],
+    state: parts.state && states.has(parts.state.trim().toUpperCase()) ? parts.state.trim().toUpperCase() : null,
+    zip: parts.zip && /^\d{5}/.test(parts.zip.trim()) ? parts.zip.trim().slice(0, 5) : null,
+  } : address.locality
   const units = [address.unit]
   // Census can omit an apartment. Never let normalization turn it into the whole building.
   for (const source of [subject.enteredAddress, subject.normalizedAddress]) {
     if (!source) continue
-    units.push(...explicitUnits(source, locality[0]))
+    units.push(...explicitUnits(source, locality.city[0]))
   }
   if (parts?.unit?.trim()) {
     const { text, tokens } = tokenize(parts.unit)
@@ -115,22 +143,75 @@ function subjectAddress(subject: Subject): Address {
 }
 
 function addressKey(address: Address): string {
-  return `v1:${address.street.join(' ')}${address.unit ? ` #${address.unit}` : ''}`
+  const { city, state, zip } = address.locality
+  return `v2:${address.street.join(' ')}${address.unit ? ` #${address.unit}` : ''}|${city.join(' ')}|${state ?? ''}|${zip ?? ''}`
 }
 
-/** Identity of the complete numbered street and unit, not a geocode or a signature check. */
+/** Identity of the complete numbered street, unit and any known city/state/ZIP; not a geocode or a signature check. */
 export function contractAddressKey(subject: Subject): string {
   return addressKey(subjectAddress(subject))
 }
 
+/** A bounded `CITY[,] STATE [ZIP]` or `[CITY] ZIP` locality starting at `index`; city-only text is not treated as locality. */
+function localityAt(text: string, tokens: Token[], index: number): Locality | null {
+  const city: string[] = []
+  const close = (from: number, to: number) => {
+    const gap = text.slice(tokens[from].end, tokens[to].start)
+    return gap.length <= 20 && (gap.match(/\n/g)?.length ?? 0) <= 1 && !/[;:()]/.test(gap)
+  }
+  for (let at = index; at < tokens.length && at - index <= 7; at++) {
+    if (at > index && !close(at - 1, at)) return null
+    const value = tokens[at].value
+    if (zipCode.test(value)) return { city, state: null, zip: value.slice(0, 5) }
+    if (states.has(value)) {
+      const next = tokens[at + 1]
+      if (next && zipCode.test(next.value) && close(at, at + 1)) return { city, state: value, zip: next.value.slice(0, 5) }
+      if (city.length && (!next || /[,\n;.)]/.test(text.slice(tokens[at].end, next.start)))) return { city, state: value, zip: null }
+    }
+    if (!/^[A-Z]+(?:-[A-Z]+)*$/.test(value)) return null
+    city.push(cityWord(value))
+  }
+  return null
+}
+
+function conflictingLocality(found: Locality, subject: Locality): boolean {
+  if (found.zip && subject.zip && found.zip !== subject.zip) return true
+  if (found.state && subject.state && found.state !== subject.state) return true
+  // A matching ZIP outranks city-name variants such as neighborhood names.
+  if (!found.city.length || !subject.city.length || (found.zip && found.zip === subject.zip)) return false
+  // Prose such as "in the City of Philadelphia, PA" ends with the subject city; "Chester" alone does not end with "West Chester".
+  return found.city.slice(-subject.city.length).join(' ') !== subject.city.join(' ')
+}
+
 function containsAddress(pageText: string, address: Address): boolean {
   const { text, tokens } = tokenize(pageText)
+  const city = address.locality.city
+  /** Index after the subject's complete city name at `index`, or -1. */
+  function cityEnd(index: number): number {
+    if (!city.length) return -1
+    for (let offset = 0; offset < city.length; offset++) {
+      const token = tokens[index + offset]
+      if (!token || cityWord(token.value) !== city[offset]) return -1
+      if (offset > 0 && !/^\s+$/.test(text.slice(tokens[index + offset - 1].end, token.start))) return -1
+    }
+    const end = index + city.length, after = tokens[end]
+    if (after && !delimiter(text.slice(tokens[end - 1].end, after.start)) && !states.has(after.value) && !zipCode.test(after.value)) return -1
+    return end
+  }
   function boundary(end: number): boolean {
     if (end === tokens.length) return true
     const next = canonical(tokens[end].value)
+    const delimited = delimiter(text.slice(tokens[end - 1].end, tokens[end].start))
+    // Recognize the subject's delimited city (West Chester, St Louis) before treating W/ST as a street continuation.
+    if (delimited && cityEnd(end) >= 0) return true
     if (directions.has(next) || suffixes.has(next) || unitMarkers.has(next)) return false
-    const gap = text.slice(tokens[end - 1].end, tokens[end].start)
-    return /[,\n;:()]/.test(gap) || address.locality[0] === next || /^(IS|WAS|WILL|SHALL)$/.test(next)
+    return delimited || cityEnd(end) >= 0 || /^(IS|WAS|WILL|SHALL)$/.test(next)
+  }
+  function conflicts(end: number): boolean {
+    if (end === tokens.length) return false
+    if (!delimiter(text.slice(tokens[end - 1].end, tokens[end].start)) && cityEnd(end) < 0) return false
+    const found = localityAt(text, tokens, end)
+    return Boolean(found && conflictingLocality(found, address.locality))
   }
   for (let start = 0; start < tokens.length; start++) {
     if (tokens[start].value !== address.street[0]) continue
@@ -154,9 +235,10 @@ function containsAddress(pageText: string, address: Address): boolean {
       // Unit labels and their value must be adjacent, not found elsewhere on the page.
       if (tokens[unit.end - 1].start - tokens[end].end > 20 ||
         !/^[\s,#]*$/.test(text.slice(tokens[end].end, tokens[unit.end - 1].start))) continue
+      if (conflicts(unit.end)) continue
       return true
     }
-    if (!address.unit && boundary(end)) return true
+    if (!address.unit && boundary(end) && !conflicts(end)) return true
   }
   return false
 }
@@ -277,7 +359,7 @@ export async function verifyContractPdf(bytes: Uint8Array, subject: Subject): Pr
         }
       }
       if (!readable) throw new HttpError(400, 'No readable text was found. Upload a searchable PDF with a text layer, not an image-only scan.')
-      if (!matched) throw new HttpError(400, 'The PDF must contain the property’s exact house number, street, direction, and any unit together in its searchable text. Upload the correct contract.')
+      if (!matched) throw new HttpError(400, 'The PDF must contain the property’s exact house number, street, direction, and any unit together in its searchable text, with no conflicting city, state, or ZIP beside it. Upload the correct contract.')
       return { addressKey: addressKey(address), pageCount: pdf.numPages }
     }
     return await Promise.race([verify(), new Promise<never>((_, reject) => {
