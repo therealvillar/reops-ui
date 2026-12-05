@@ -1,5 +1,6 @@
 import type { AIRule, SavedView } from '../shared/types'
 import { researchFields, researchKinds, type ResearchKind } from '../shared/research-data'
+import { isPipelineStage } from '../shared/pipeline'
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -38,7 +39,7 @@ export function attributes(value: unknown) {
   }
   return result as Record<string, string | number | boolean | null>
 }
-export const PROPERTY_FIELDS = ['name', 'enteredAddress', 'normalizedAddress', 'verificationStatus', 'binId', 'tags', 'attributes', 'latitude', 'longitude'] as const
+export const PROPERTY_FIELDS = ['name', 'enteredAddress', 'normalizedAddress', 'verificationStatus', 'binId', 'stage', 'tags', 'attributes', 'latitude', 'longitude'] as const
 export function aiFields(value: unknown): string[] {
   const fields = strings(value, 'AI fields', 10)
   assert(fields.length > 0 && fields.every(f => PROPERTY_FIELDS.includes(f as typeof PROPERTY_FIELDS[number])), 'Choose supported AI fields')
@@ -75,9 +76,9 @@ export function timeZone(value: unknown): string {
   return zone
 }
 export const DEFAULT_VIEW: SavedView = {
-  columns: ['displayAddress', 'binId', 'tags', 'verificationStatus', 'updatedAt'],
+  columns: ['displayAddress', 'stage', 'tags', 'verificationStatus', 'updatedAt'],
   sorts: [{ field: 'displayAddress', direction: 'asc' }],
-  filters: { search: '', binId: '', tag: '', attribute: '', value: '' }, layers: ['properties'],
+  filters: { search: '', binId: '', stage: '', tag: '', attribute: '', value: '' }, layers: ['properties'],
 }
 export function savedView(value: unknown): SavedView {
   const v = object(value)
@@ -103,9 +104,11 @@ export function savedView(value: unknown): SavedView {
     assert(validField(field) && (sort.direction === 'asc' || sort.direction === 'desc'), 'Invalid sort')
     return { field, direction: sort.direction as 'asc' | 'desc' }
   })
-  const f = object(v.filters); keys(f, ['search', 'binId', 'tag', 'attribute', 'value'])
+  const f = object(v.filters); keys(f, ['search', 'binId', 'stage', 'tag', 'attribute', 'value'])
+  assert(f.stage === undefined || f.stage === '' || isPipelineStage(f.stage), 'Invalid pipeline stage filter')
   return { columns, sorts, ...(v.researchColumns === undefined ? {} : { researchColumns }), filters: {
     search: text(f.search, 'search', 500, true), binId: text(f.binId, 'binId', 300, true),
+    ...(f.stage === undefined ? {} : { stage: f.stage }),
     tag: text(f.tag, 'tag', 100, true), attribute: text(f.attribute, 'attribute', 100, true),
     value: text(f.value, 'value', 2000, true),
   }, layers: strings(v.layers, 'layers', 50) }

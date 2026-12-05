@@ -151,8 +151,7 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
     if (event.key === 'ArrowDown' && candidates.firstElementChild) { event.preventDefault(); (candidates.firstElementChild as HTMLElement).focus() }
     if (event.key === 'Escape') { candidates.replaceChildren(); address.setAttribute('aria-expanded', 'false'); event.stopPropagation() }
   })
-  const bin = select('binId', bins.map(b => ({ value: b.id, label: b.name })), property?.binId ?? bins[0]?.id)
-  bin.required = true
+  const binId = property?.binId ?? bins[0]?.id
   const tags = input('tags', property?.tags.join(', '))
   const attrs = attributeEditor(property?.attributes ?? prefill?.attributes ?? {})
   const contacts = property ? undefined : contactEditor(prefill?.contacts)
@@ -163,14 +162,15 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
   form.append(label('Street address', address, 'Enter a complete US address. An unambiguous Census match locates the property on save.'), candidates, status,
     ...(!property ? [label('Create an unlocated draft if the address cannot be geocoded yet', draft),
       label('Create a separate record even if this address already exists in my accessible properties', duplicate)] : []),
-    label('Pipeline bin', bin), label('Tags', tags, 'Separate tags with commas.'), property ? attrs.node : researchDetails)
+    el('p', 'muted', property ? `Pipeline stage: ${property.stage}. Change stages from Property Next Steps.` : 'New properties start in Working. Schedule a follow-up after saving.'),
+    label('Tags', tags, 'Separate tags with commas.'), property ? attrs.node : researchDetails)
   if (prefill?.researched) form.append(el('p', 'research-limits', 'Review the prefilled details and up to 20 public-source contacts before saving. Deed party lists may contain multiple names. Mortgage records do not establish a refinance or current loan balance. Source summaries are a bounded snapshot; full returned records remain in research.'))
   if (contacts) form.append(contacts.node)
   submitForm(form, property ? 'Save property' : 'Create property', async () => {
     if (prefill?.researched && address.value !== prefill.enteredAddress) throw new Error('These research details belong to the original address. Restore that address, or close this form and research the new property.')
     if (!address.value.trim() && !property && !draft.checked) throw new Error('Enter an address, or explicitly create an unlocated draft.')
     const body: Record<string, unknown> = {
-      enteredAddress: address.value, binId: bin.value,
+      enteredAddress: address.value, binId,
       tags: [...new Set(tags.value.split(',').map(t => t.trim()).filter(Boolean))], attributes: attrs.value(),
     }
     if (property) body.version = property.version
@@ -187,9 +187,9 @@ function propertyForm(property: Property | undefined, bins: Bin[], save: (body: 
 }
 
 export function createProperty(context: DetailContext, open: (id: string) => void, prefill?: PropertyPrefill): void {
-  const modal = dialog('Add property', prefill?.researched ? 'Review the subject details and contacts, then save them together.' : 'Enter an address and choose a pipeline bin.')
+  const modal = dialog('Add property', prefill?.researched ? 'Review the subject details and contacts, then save them together.' : 'Enter an address. The property will start in Working.')
   if (!context.bins().length) {
-    modal.body.append(el('p', '', 'Create your first pipeline bin before adding a property. Use “Manage bins” in the workspace toolbar.'))
+    modal.body.append(el('p', 'error-text', 'Your account storage is not initialized. Reload to initialize it, or contact the administrator.'))
     return
   }
   const automation = el('details', 'stack')

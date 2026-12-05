@@ -1,9 +1,11 @@
+export const titleCase = (text: string): string => text.replace(/(^|[\s/–—-])([a-z])/g, (_, separator: string, letter: string) => separator + letter.toUpperCase())
+
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K, className = '', text?: string,
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
   node.className = className
-  if (text !== undefined) node.textContent = text
+  if (text !== undefined) node.textContent = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'button', 'summary', 'legend', 'th', 'dt'].includes(tag) ? titleCase(text) : text
   return node
 }
 
@@ -50,7 +52,7 @@ export function label(text: string, control: HTMLElement, hint?: string): HTMLDi
   const wrapper = el('div', 'field')
   const id = `field-${++nextId}`
   control.id = id
-  const caption = el('label', '', text)
+  const caption = el('label', '', control instanceof HTMLInputElement && control.type === 'checkbox' ? text : titleCase(text))
   caption.htmlFor = id
   wrapper.append(caption, control)
   if (hint) {
@@ -123,6 +125,7 @@ export function dialog(title: string, subtitle?: string): { node: HTMLDialogElem
 }
 
 export function submitForm(form: HTMLFormElement, text: string, action: () => Promise<void>): void {
+  text = titleCase(text)
   const feedback = el('p', 'form-feedback')
   feedback.setAttribute('role', 'alert')
   const submit = el('button', 'button primary', text)
