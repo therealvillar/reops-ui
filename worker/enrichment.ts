@@ -214,8 +214,7 @@ export async function researchAssessment(env: Env, location: ResearchLocation): 
     if (rows.length !== 1 || !matchRow(location, rows[0], null)) return {
       ...base, status: 'manual_review', message: 'OPA returned an ambiguous or mismatched address/unit. Verify the parcel directly; no subject statistics are shown.',
     }
-    return { ...base, status: 'ok', data: rows[0],
-      message: 'Exact street and ZIP match from Philadelphia OPA. Verify the parcel and unit. Assessment is not an appraisal or recommended offer.' }
+    return { ...base, status: 'ok', data: rows[0], message: '' }
   } catch {
     return { ...base, status: 'unavailable', message: 'OPA is unavailable or returned an unsupported schema. Check the source directly or search again later.' }
   }
