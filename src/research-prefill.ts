@@ -2,6 +2,7 @@ import { CONTACT_LIMITS, contactsMatch, type ContactDraft } from '../shared/cont
 import type { Property, PropertyResearch } from '../shared/types'
 import { researchLabels } from '../shared/research-data'
 import { isMoneyField, parseCurrency } from '../shared/currency'
+import { factFields, factValue, researchFactData } from './property-facts'
 
 export interface PropertyPrefill {
   researched?: boolean
@@ -14,19 +15,16 @@ export interface PropertyPrefill {
 export function researchPrefill(result: PropertyResearch, addressToken?: string): PropertyPrefill {
   const data = result.assessment.data ?? {}
   const string = (key: string) => data[key] == null ? '' : String(data[key])
-  const mailing = [...new Set(['mailing_care_of', 'mailing_address_1', 'mailing_address_2', 'mailing_street', 'mailing_city_state', 'mailing_zip']
-    .map(string).map(value => value.trim()).filter(Boolean))].join(', ')
-  const attributes: Property['attributes'] = { 'Research retrieved': result.area.fetchedAt }
-  const mappings: Record<string, string> = { parcel_number: 'OPA account', owner_1: 'Owner 1', owner_2: 'Owner 2',
-    sale_date: 'Last sold date', sale_price: 'Last sold price', total_livable_area: 'Living area sq ft',
-    total_area: 'Lot area sq ft', frontage: 'Frontage ft', depth: 'Depth ft', zoning: 'Zoning',
-    building_code_description: 'Property type', category_code_description: 'Existing use', market_value: 'OPA assessment' }
-  for (const [key, name] of Object.entries(mappings)) if (data[key] != null && data[key] !== '') {
-    const value = data[key]
-    const amount = isMoneyField(key) && typeof value === 'string' ? parseCurrency(value, true) : NaN
-    attributes[name] = Number.isFinite(amount) ? amount : value
+  const facts = researchFactData(result), mailing = String(facts.mailing_address ?? '')
+  const attributes: Property['attributes'] = {}
+  for (const field of factFields) {
+    if (!('attribute' in field)) continue
+    const value = facts[field.key] as string | number | null | undefined
+    if (factValue(value, field.kind) === null) continue
+    const amount = isMoneyField(field.attribute) && typeof value === 'string' ? parseCurrency(value, true) : NaN
+    attributes[field.attribute] = Number.isFinite(amount) ? amount : value!
   }
-  if (mailing) attributes['Tax mailing address'] = mailing.slice(0, 2000)
+  attributes['Research retrieved'] = result.area.fetchedAt
   const contacts: ContactDraft[] = []
   const add = (name: string, address: string, relationship: 'owner' | 'seller' | 'buyer' | 'contractor' | 'licensee', notes: string) => {
     name = name.trim().slice(0, CONTACT_LIMITS.name); address = address.trim().slice(0, CONTACT_LIMITS.mailingAddress)

@@ -6,48 +6,47 @@ import { moneyInput } from './money-input'
 export function offerCalculator(): HTMLElement {
   const section = el('section', 'research-budget')
   section.id = 'offer-calculator'
-  section.append(el('h3', '', 'Offer Calculator'), el('p', 'muted',
-    'Automatic buy ceiling = ARV × target percentage − repairs. The 10% offer band is 90–100% of that ceiling, never above it. Enter $100,000 or 100k; amounts format when you leave a field.'))
+  section.append(el('h3', '', 'Offer Calculator'))
   const columns = el('div', 'calculator-columns'), acquisition = el('section', 'calculator-column'), rental = el('section', 'calculator-column')
   acquisition.append(el('h4', '', 'Cash Purchase')); rental.append(el('h4', '', 'Refinance & Rental'))
   const controls = new Map<string, HTMLInputElement>(), monetary = new Set<string>()
-  const field = (parent: HTMLElement, key: string, name: string, value: number | '' = '', hint?: string, money = true, max?: number) => {
+  const field = (parent: HTMLElement, key: string, name: string, value: number | '' = '', money = true, max?: number) => {
     const control = money ? moneyInput(key, value) : input(key, String(value), 'number')
     if (money) monetary.add(key)
     else { control.min = '0'; control.step = 'any'; if (max !== undefined) control.max = String(max) }
-    controls.set(key, control); parent.append(label(titleCase(name), control, hint))
+    controls.set(key, control); parent.append(label(titleCase(name), control))
     return control
   }
   const fields = el('div', 'calculator-fields')
   field(fields, 'arv', 'Resale ARV')
   field(fields, 'repairs', 'Estimated repairs')
-  field(fields, 'targetPercent', 'Target ARV, %', 65, 'Typical planning range: 60–70%; editable.', false, 100)
+  field(fields, 'targetPercent', 'Target ARV, %', 65, false, 100)
   const buy = moneyInput('automaticBuy'); buy.readOnly = true
-  fields.append(label('Buy / Offer Price (Automatic)', buy, 'A ceiling, not an appraisal or guaranteed assignment fee.'))
-  field(fields, 'otherClosing', 'Other acquisition closing costs', '', 'Settlement, inspections, endorsements and other fees. Enter 0 only if none.')
-  field(fields, 'holding', 'Pre-refi holding costs', '', 'Total taxes, insurance, utilities and carrying costs before refi; not post-refi monthly expenses.')
+  fields.append(label('Buy / Offer Price (Automatic)', buy))
+  field(fields, 'otherClosing', 'Other acquisition closing costs')
+  field(fields, 'holding', 'Pre-refi holding costs')
   const offerOutput = el('div', 'research-offer'), resaleOutput = el('div', 'research-offer'), refiOutput = el('div', 'research-offer')
   for (const output of [offerOutput, resaleOutput, refiOutput]) output.setAttribute('role', 'status')
 
   const source = (parent: HTMLElement, text: string, url: string) => {
-    const link = el('a', 'research-source-link', text)
+    const link = el('a', 'research-source-link', `${text} (as of ${closingSources.asOf})`)
     link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'
-    parent.append(link, el('small', 'muted', `As of ${closingSources.asOf}. Editable estimates; confirm a current quote.`))
+    parent.append(link)
   }
   const assumptions = el('details', 'closing-assumptions')
   assumptions.append(el('summary', '', 'Acquisition Rates & Fees'))
   const tax = el('fieldset'), taxFields = el('div', 'calculator-fields')
   tax.append(el('legend', '', 'Transfer Tax'))
-  field(taxFields, 'cityPercent', 'Philadelphia rate, %', 3.578, undefined, false, 100)
-  field(taxFields, 'statePercent', 'Pennsylvania rate, %', 1, undefined, false, 100)
+  field(taxFields, 'cityPercent', 'Philadelphia rate, %', 3.578, false, 100)
+  field(taxFields, 'statePercent', 'Pennsylvania rate, %', 1, false, 100)
   const share = select('buyerShare', [{ value: '1', label: 'Buyer pays all' }, { value: '0.5', label: '50/50 with seller' }], '0.5')
   taxFields.append(label('Tax Allocation', share))
-  field(taxFields, 'taxBasis', 'Taxable consideration', '', 'Blank follows the automatic buy price. Other transfers or assumed debt can change the tax basis.')
+  field(taxFields, 'taxBasis', 'Taxable consideration')
   tax.append(taxFields); source(tax, 'City + PA transfer tax', closingSources.transfer)
   const title = el('fieldset'), titleFields = el('div', 'calculator-fields')
   title.append(el('legend', '', 'Buyer-Paid Sale Title Insurance'))
-  field(titleFields, 'titleQuote', 'Quoted premium override', '', 'Optional; blank follows the TIRBOP sale schedule at the automatic buy price.')
-  field(titleFields, 'recording', 'Deed recording fee', 278.75, 'Cash purchase; excludes mortgage recording.')
+  field(titleFields, 'titleQuote', 'Quoted premium override')
+  field(titleFields, 'recording', 'Deed recording fee', 278.75)
   const premium = el('p', 'muted')
   const schedule = el('details'), rateFields = el('div', 'calculator-fields')
   schedule.append(el('summary', '', 'Edit Title Rate Schedule'))
@@ -59,28 +58,28 @@ export function offerCalculator(): HTMLElement {
   assumptions.append(tax, title)
   const resale = el('details', 'closing-assumptions')
   resale.append(el('summary', '', 'Resale Comparison (Not The Rental Scenario)'))
-  field(resale, 'selling', 'Resale-only selling costs', '', 'Commissions, resale transfer tax and exit fees; excluded from cash invested in the hold/refi scenario.')
-  resale.append(resaleOutput)
+  const resaleFields = el('div', 'calculator-fields')
+  field(resaleFields, 'selling', 'Resale-only selling costs')
+  resale.append(resaleFields, resaleOutput)
   acquisition.append(fields, offerOutput, assumptions, resale)
 
   const refiFields = el('div', 'calculator-fields')
   field(refiFields, 'refiArv', 'Refinance ARV')
   field(refiFields, 'monthlyRent', 'Monthly rent')
-  field(refiFields, 'refiCosts', 'Total refinance costs', '', 'Your lender, refi title, recording and other fees. Not the acquisition sale-rate schedule; enter 0 only if none.')
-  field(refiFields, 'monthlyOperating', 'Monthly operating costs', '', 'Post-refi taxes, insurance, maintenance, capital reserves, management and HOA; exclude debt service and vacancy.')
+  field(refiFields, 'refiCosts', 'Total refinance costs')
+  field(refiFields, 'monthlyOperating', 'Monthly operating costs')
   const refiAssumptions = el('details', 'closing-assumptions'), financing = el('div', 'calculator-fields')
   refiAssumptions.append(el('summary', '', 'Refinance & Rental Assumptions'))
-  field(financing, 'ltvPercent', 'Refinance LTV, %', 75, undefined, false, 100)
-  field(financing, 'aprPercent', 'Mortgage APR, %', 7.5, undefined, false, 100)
-  const term = field(financing, 'termYears', 'Mortgage term, years', 30, undefined, false, 50); term.min = '1'; term.step = '1'
-  field(financing, 'vacancyPercent', 'Vacancy allowance, %', 5, undefined, false, 100)
-  const delay = field(financing, 'monthsUntilRefi', 'Months until refinance', 6, undefined, false, 600); delay.step = '1'
+  field(financing, 'ltvPercent', 'Refinance LTV, %', 75, false, 100)
+  field(financing, 'aprPercent', 'Mortgage APR, %', 7.5, false, 100)
+  const term = field(financing, 'termYears', 'Mortgage term, years', 30, false, 50); term.min = '1'; term.step = '1'
+  field(financing, 'vacancyPercent', 'Vacancy allowance, %', 5, false, 100)
+  const delay = field(financing, 'monthsUntilRefi', 'Months until refinance', 6, false, 600); delay.step = '1'
   refiAssumptions.append(financing)
-  const planning = el('p', 'muted')
-  rental.append(refiFields, planning, refiAssumptions, refiOutput, el('p', 'research-limits',
-    'Cash acquisition: no prior loan payoff. Refi costs reduce loan proceeds once; pre-refi holding costs are already in cash invested. Pre-refi rent is excluded. Monthly cash flow assumes unchanged rent, vacancy, expenses and a fully amortizing fixed-rate loan; it excludes income tax, appreciation and sale proceeds. Recovery is projected only within the loan term. Loan proceeds and surplus cash returned are financing, not profit.'))
+  rental.append(refiFields, refiAssumptions, refiOutput)
   columns.append(acquisition, rental)
-  section.append(columns, el('p', 'research-limits', 'Illustrative estimates, not lender quotes or legal, tax or investment advice. Blank expenses leave estimates incomplete; an explicit zero means you assume no such expense. Inputs are not saved.'))
+  section.append(columns, el('p', 'research-limits calculator-note',
+    'Illustrative, not lender quotes or advice · Cash purchase, no prior loan payoff · Pre-refi rent excluded · Loan proceeds are financing, not profit · Blank expenses leave estimates incomplete · Inputs not saved'))
   const value = (key: string) => {
     const text = controls.get(key)!.value.trim()
     return monetary.has(key) ? parseCurrency(text) : /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text) ? Number(text) : NaN
@@ -98,7 +97,6 @@ export function offerCalculator(): HTMLElement {
     offerOutput.replaceChildren(); resaleOutput.replaceChildren(); refiOutput.replaceChildren()
     buy.value = ''
     premium.textContent = 'Sale title premium follows the automatic buy price.'
-    planning.textContent = `Illustrative, editable assumptions: ${controls.get('ltvPercent')!.value || '—'}% LTV, ${controls.get('aprPercent')!.value || '—'}% APR, ${controls.get('termYears')!.value || '—'} years, ${controls.get('vacancyPercent')!.value || '—'}% vacancy, ${controls.get('monthsUntilRefi')!.value || '—'} months to refi. Not lender quotes.`
     let acquisitionResult: ReturnType<typeof estimateOffer> | undefined
     try {
       const range = offerRange(value('arv'), value('repairs'), value('targetPercent'))
@@ -122,15 +120,15 @@ export function offerCalculator(): HTMLElement {
           [result.closing === null ? 'Known closing fees (other costs missing)' : 'Estimated acquisition closing costs', formatCurrency(result.closing ?? result.knownClosing)],
           ['Cash invested through refi, before loan proceeds', result.cashInvested === null ? 'Incomplete expenses' : formatCurrency(result.cashInvested), true],
         ])
-        if (result.cashInvested === null) offerOutput.append(el('p', 'muted', 'Complete other acquisition closing costs and pre-refi holding costs before projecting invested cash or returns.'))
-        if (result.resaleProfit === null || result.roiPercent === null) resaleOutput.append(el('p', 'muted', 'Complete acquisition expenses and resale-only selling costs to estimate resale returns.'))
+        if (result.cashInvested === null) offerOutput.append(el('p', 'muted', 'Enter other closing and pre-refi holding costs to project invested cash.'))
+        if (result.resaleProfit === null || result.roiPercent === null) resaleOutput.append(el('p', 'muted', 'Enter acquisition and resale selling costs to estimate resale returns.'))
         else rows(resaleOutput, [['Resale profit after entered costs', formatCurrency(result.resaleProfit)], ['Resale return on total invested', `${result.roiPercent.toFixed(1)}%`]])
       }
     } catch (error) {
       offerOutput.append(el('p', 'muted', error instanceof Error ? error.message : 'Complete valid acquisition assumptions.'))
     }
     if (acquisitionResult?.cashInvested == null) {
-      refiOutput.append(el('p', 'muted', 'A viable automatic offer and complete acquisition expenses are required for the refinance estimate.'))
+      refiOutput.append(el('p', 'muted', 'Needs a viable offer and complete acquisition expenses.'))
       return
     }
     try {

@@ -1,18 +1,13 @@
 import type { AddressCandidate, PropertyResearch, SavedView, TileConfig } from '../shared/types'
 import { researchKinds, researchLabels, type ResearchKind } from '../shared/research-data'
-import { announce, api, button, el, errorMessage, input, label, select, titleCase } from './dom'
+import { announce, api, button, el, errorMessage, input, label, select } from './dom'
 import { offerCalculator } from './calculator'
 import { PropertyMap } from './map'
 import { researchPrefill, type PropertyPrefill } from './research-prefill'
 import { researchTable } from './research-table'
-import { displayMoneyField } from '../shared/currency'
+import { propertyFacts, researchFactData } from './property-facts'
+import { factsView } from './facts-view'
 
-const names: Record<string, string> = {
-  parcel_number: 'Tax ID / OPA account', building_code_description: 'Property type', category_code_description: 'Existing use',
-  zoning: 'Zoning', total_livable_area: 'Living area (sq ft)', total_area: 'Lot area (sq ft)',
-  frontage: 'Frontage (ft)', depth: 'Depth (ft)', owner_1: 'Owner 1', owner_2: 'Owner 2',
-  sale_date: 'Last sale date', sale_price: 'Last sale price', market_value: 'OPA assessed value', year_built: 'Year built',
-}
 interface ResearchOptions {
   add: (prefill: PropertyPrefill) => void
   started: () => void
@@ -112,9 +107,8 @@ export class ResearchWorkspace {
   private render(): void {
     const result = this.result!
     const header = el('div', 'research-heading'), title = el('div'), controls = el('div', 'button-row')
-    title.append(el('h2', '', result.location.normalizedAddress ?? result.enteredAddress), el('p', 'muted', `Entered: ${result.enteredAddress}`))
-    controls.append(button('Add Property', () => this.options.add(researchPrefill(result, this.addressToken)), 'button primary'),
-      button('Clear Research', () => { this.sequence++; this.clear(); this.panel.hidden = true }, 'text-button'))
+    title.append(el('h2', '', result.location.normalizedAddress ?? result.enteredAddress))
+    controls.append(button('Clear Research', () => { this.sequence++; this.clear(); this.panel.hidden = true }, 'text-button'))
     header.append(title, controls)
     const grid = el('div', 'research-grid research-with-calculator')
     grid.append(this.subject(result), offerCalculator())
@@ -156,21 +150,13 @@ export class ResearchWorkspace {
 
   private subject(result: PropertyResearch): HTMLElement {
     const section = el('section', 'research-subject')
-    section.append(el('h3', '', 'Property Details'), el('p', 'muted', result.assessment.message))
-    if (result.assessment.data) {
-      const facts = el('dl', 'research-facts')
-      for (const [key, name] of Object.entries(names)) {
-        const value = result.assessment.data[key], row = el('div')
-        const display = displayMoneyField(value, key)
-        row.append(el('dt', '', titleCase(name)), el('dd', '', display)); facts.append(row)
-      }
-      const mailing = el('div', 'full-width'), address = researchPrefill(result).attributes['Tax mailing address']
-      mailing.append(el('dt', '', 'Tax Billing / Mailing Address'), el('dd', '', address ? String(address) : 'Not reported')); facts.append(mailing)
-      section.append(facts)
-    } else section.append(el('p', 'research-subject-status', 'No exact subject record. No value or owner is inferred from nearby properties.'))
+    section.append(el('h3', '', 'Property Details'))
+    if (result.assessment.status !== 'ok' && result.assessment.message) section.append(el('p', 'muted', result.assessment.message))
+    if (result.assessment.data) section.append(factsView(propertyFacts(researchFactData(result))))
+    else section.append(el('p', 'research-subject-status', 'No exact subject record. No value or owner is inferred from nearby properties.'))
     const link = el('a', 'research-source-link', 'Verify in Philadelphia Property App')
     link.href = result.assessment.lookupUrl ?? result.assessment.url; link.target = '_blank'; link.rel = 'noopener noreferrer'
-    section.append(link, el('p', 'research-limits', 'OPA assessment is not an appraisal. Dimensions are source-reported; a survey is needed to verify boundaries.'))
+    section.append(link)
     return section
   }
 }

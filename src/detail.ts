@@ -6,6 +6,8 @@ import { contactEditor } from './contacts'
 import type { PropertyPrefill } from './research-prefill'
 import { displayMoneyField, formatCurrency, isMoneyField, parseCurrency } from '../shared/currency'
 import { bindCurrencyInput } from './money-input'
+import { attributeRank, propertyFacts, savedFactData, sourceAttributeRank } from './property-facts'
+import { factsView } from './facts-view'
 
 interface DetailContext {
   bins: () => Bin[]
@@ -68,7 +70,7 @@ function attributeEditor(attributes: Property['attributes']): { node: HTMLElemen
     row.append(keyInput, kind, valueInput, remove)
     rows.append(row)
   }
-  Object.entries(attributes).forEach(([key, value]) => add(key, value))
+  Object.entries(attributes).sort(([a], [b]) => attributeRank(a) - attributeRank(b)).forEach(([key, value]) => add(key, value))
   node.append(rows, button('+ Add Attribute', () => add(), 'text-button'))
   return { node, value: () => {
     const result: Property['attributes'] = Object.create(null)
@@ -257,7 +259,6 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     const summary = el('div', 'dossier-summary')
     const title = el('div')
     title.append(el('p', 'eyebrow', 'PROPERTY DOSSIER'), el('h2', '', propertyLabel(p)))
-    if (p.normalizedAddress && p.normalizedAddress !== p.enteredAddress) title.append(el('p', 'muted', `Entered: ${p.enteredAddress}`))
     title.append(button('Reload Latest Record', async () => {
       try { await refresh(); announce('Latest record loaded. Unsaved form edits were replaced.') }
       catch (error) { showInlineError(body, error) }
@@ -266,6 +267,9 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     const verify = el('div', `verification ${p.verificationStatus}`)
     verify.append(el('strong', '', p.verificationStatus === 'verified' ? 'Address geocoded' : `Address ${p.verificationStatus}`), el('p', '', p.verificationMessage ?? 'No address location result available.'))
     if (p.normalizedAddress) verify.append(el('p', '', p.normalizedAddress))
+    const factGroups = propertyFacts(savedFactData(p, detail.contacts, detail.sourceAttributes, detail.sourceRecords))
+    const facts = factGroups.length ? section('Property Facts') : null
+    facts?.classList.add('facts-section'); facts?.append(factsView(factGroups))
     const progress = el('div', 'progress-card')
     const milestones = [Boolean(p.id), p.verificationStatus === 'verified', detail.notes.length > 0, detail.reminders.some(r => ['scheduled', 'delivered', 'completed'].includes(r.state))]
     progress.append(el('strong', '', `${milestones.filter(Boolean).length}/4 record steps complete`), el('p', 'muted', 'Record created · address geocoded · note added · reminder scheduled'))
@@ -332,14 +336,12 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     const contacts = section('Contacts', 'Private to your account, including on shared properties.')
     for (const contact of detail.contacts ?? []) {
       const item = el('article', 'contact-match')
-      item.append(el('h3', '', contact.name || 'Unnamed Contact'), el('p', 'muted', contact.relationship),
-        el('p', '', contact.mailingAddress || 'Mailing address not provided'),
-        el('p', '', contact.phones.join(' · ') || 'No phone recorded'), el('p', '', contact.emails.join(' · ') || 'No email recorded'),
-        el('p', '', contact.notes))
+      item.append(el('h3', '', contact.name || 'Unnamed Contact'), el('p', 'muted', contact.relationship))
+      for (const text of [contact.mailingAddress, contact.phones.join(' · '), contact.emails.join(' · '), contact.notes]) if (text?.trim()) item.append(el('p', '', text))
       contacts.append(item)
     }
     if (!detail.contacts?.length) contacts.append(el('p', 'muted', 'No private contacts linked to this property.'))
-    body.append(summary, verify, progress, edit, contacts, enrichmentSection(id, detail, refresh), areaSection(p), collaboration, notes, reminders, analysis, history)
+    body.append(...[summary, verify, facts, progress, edit, contacts, enrichmentSection(id, detail, refresh), areaSection(p), collaboration, notes, reminders, analysis, history].filter(node => node !== null))
     if (active && !active.isConnected) body.querySelector<HTMLElement>('input,button')?.focus()
   }
   body.append(el('p', 'loading', 'Opening the dossier…'))
@@ -405,7 +407,7 @@ function enrichmentSection(id: string, detail: Detail, refresh: () => Promise<vo
   if (!detail.enrichment.length) jobs.append(el('p', 'muted', 'No exact-property enrichment has been queued. Data sources may be unavailable for this address or not yet approved.'))
   section.append(jobs)
   const attributes = el('dl', 'source-attributes')
-  for (const item of detail.sourceAttributes) {
+  for (const item of [...detail.sourceAttributes].sort((a, b) => sourceAttributeRank(a.key) - sourceAttributeRank(b.key))) {
     attributes.append(el('dt', '', titleCase(item.key.replace(/([A-Z])/g, ' $1'))), el('dd', '', `${displayMoneyField(item.value, item.key)} · ${item.sourceId} · ${dateText(item.observedAt)}`))
   }
   if (detail.sourceAttributes.length) section.append(el('h3', '', 'Source-Reported Attributes'), attributes)

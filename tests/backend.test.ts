@@ -144,7 +144,7 @@ async function applyMigrations(database: { prepare(sql: string): { run(): Promis
   for (const name of (await readdir(directory)).filter(name => name.endsWith('.sql') && select(name)).sort()) {
     const migration = await readFile(new URL(name, directory), 'utf8')
     // D1's exec helper splits on newlines; prepared statements preserve multi-line trigger bodies.
-    for (const sql of migration.match(/CREATE TRIGGER[\s\S]*?END;|(?:PRAGMA|CREATE TABLE|CREATE INDEX|DROP TRIGGER|ALTER TABLE|INSERT|UPDATE)[\s\S]*?;/g)!) await database.prepare(sql).run()
+    for (const sql of migration.match(/CREATE TRIGGER[\s\S]*?END;|(?:PRAGMA|CREATE TABLE|CREATE INDEX|DROP TRIGGER|DROP INDEX|ALTER TABLE|INSERT|UPDATE)[\s\S]*?;/g)!) await database.prepare(sql).run()
   }
 }
 
@@ -160,7 +160,7 @@ before(async () => {
     ['/app.css', await readFile(new URL('../src/style.css', import.meta.url), 'utf8')],
   ])
   mf = new Miniflare({ ...convertV4MiniflareOptions({
-    modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-11-02', d1Databases: ['DB', 'MIGRATION_BASE'], r2Buckets: ['CONTRACTS'],
+    modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-11-02', d1Databases: ['DB', 'MIGRATION_BASE', 'MIGRATION_PRODUCTION'], r2Buckets: ['CONTRACTS'],
     serviceBindings: { ASSETS: (request: Request) => {
       const path = new URL(request.url).pathname
       const content = assetFiles.get(path)
@@ -1717,7 +1717,15 @@ test('contracts verify real PDFs in workerd, remain private in R2, and gate only
   }
   assert.equal((await contractUpload(property, new TextEncoder().encode('not a PDF'))).status, 400)
   assert.equal((await contractUpload(property, textPdf(''))).status, 400)
-  assert.equal((await contractUpload(property, new Uint8Array(MAX_CONTRACT_BYTES + 1))).status, 413)
+  // Over HTTP, workerd's deliberate early 413 races undici's body upload (ECONNRESET), so exercise both byte limits in-process.
+  const oversizeRequest = (body: BodyInit, headers: Record<string, string> = {}) => new Request(`${origin}/api/${path}/contracts`, {
+    method: 'POST', headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'large.pdf', ...headers }, body, duplex: 'half',
+  } as RequestInit)
+  const contractEnv = { ...env, CONTRACTS: bucket as unknown as R2Bucket }
+  await assert.rejects(uploadContract(oversizeRequest(textPdf('456 Oak Street'), { 'Content-Length': String(MAX_CONTRACT_BYTES + 1) }), contractEnv, property, user),
+    error => error instanceof HttpError && error.status === 413)
+  const streamed = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array(MAX_CONTRACT_BYTES)); controller.enqueue(new Uint8Array(1)); controller.close() } })
+  await assert.rejects(uploadContract(oversizeRequest(streamed), contractEnv, property, user), error => error instanceof HttpError && error.status === 413)
   assert.equal((await bucket.list()).objects.length, before)
   const bytes = textPdf('Purchase agreement for 456 Oak Street, Springfield NY 12345.')
   const uploaded = await contractUpload(property, bytes)
@@ -1804,14 +1812,21 @@ test('scheduled geocoding keeps a contracted address when the new geocode would 
   property = contracted.data
   const originalFetch = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => upstream(new Request(input, init))) as typeof fetch
+  // Earlier provider-failure drafts are older and would fill the 5-row backfill batch; park them so this row is processed.
+  const parked = (await db.prepare("SELECT id FROM properties WHERE json_extract(data,'$.verificationStatus')='unverified' AND id<>?")
+    .bind(draft.id).all<{ id: string }>()).results.map(row => row.id)
+  const setStatus = (status: string) => Promise.all(parked.map(id => db.prepare("UPDATE properties SET data=json_set(data,'$.verificationStatus',?) WHERE id=?").bind(status, id).run()))
+  await setStatus('ambiguous')
   try {
     for (let run = 0; run < 2; run++) {
       let work!: Promise<unknown>
       await worker.scheduled({} as ScheduledController, { ...env, APP_ORIGIN: origin }, { waitUntil(promise) { work = promise } } as ExecutionContext)
-      // Earlier tests keep provider-failure drafts queued; those retries may reject while this row is still processed.
-      await work.catch(error => assert.match(String(error), /geocoding unavailable/))
+      await work
     }
-  } finally { globalThis.fetch = originalFetch }
+  } finally {
+    globalThis.fetch = originalFetch
+    await setStatus('unverified')
+  }
   const held = (await api<Detail>(path)).data
   assert.equal(held.contractVerified, true)
   assert.equal(held.property.stage, 'Contracted')
@@ -1869,4 +1884,62 @@ test('pipeline migration preserves every existing column and row and adds non-de
   assert.equal(await legacy.prepare('SELECT stage FROM properties WHERE id=?').bind(data.id).first('stage'), 'Working')
   assert.equal(await legacy.prepare("SELECT task_type FROM reminders WHERE id='legacy-task'").first('task_type'), 'Follow Up')
   assert.deepEqual((await legacy.prepare('PRAGMA foreign_key_check').all()).results, [])
+})
+
+test('migrations already applied in production are never edited', async () => {
+  const applied: Record<string, string> = {
+    '0001_initial.sql': '3949c2c2d0b2c542b997e8d38b9338a9aca1fd5a62944077d8a56b2824f8075d',
+    '0002_property_members.sql': '5a67cbc304f9b6cd7641256b06d5c80bf45b62bc9d8a72e9f44fa85d16754008',
+    '0003_system_attribution.sql': 'ed0c0bb80e8ce149a75054efecc278ae5957b640650be5699a9094b0cd7a9b65',
+    '0004_notification_consent.sql': '79d4077b0874cc47aea0107d9f9c79638487979ae74c38963fd858546a1a7281',
+    '0005_property_gps.sql': 'd3a90ddb4904832c244b8cdcddeb4a041296aa6833c578d4f0c95119844eb307',
+    '0006_geocoder_actor.sql': 'a5ad7af1678f2b80e9a24f9d871f2dccfe549c6a594539eb59bc3e18cdef16f1',
+    '0007_property_enrichment.sql': '363da73aa9c9dc9994558d33ed3f109b736a4f117ca2d4414e6eff8ff1bf336b',
+    '0008_area_searches.sql': 'd98d296da51608b1112553e058b249e47f6bbb56ce213fa7b625928ff563c593',
+    '0009_property_contacts.sql': '7549c0f1bb3e0d74d74543863994727f05ed21064945fdf1cce57c2efc4c1c88',
+    '0010_pipeline_contracts.sql': '984b695f2b4b4c4fe96ad668f7f23c8eed388637e645b8c075f74d4c52939aa0',
+  }
+  for (const [name, expected] of Object.entries(applied)) {
+    const text = (await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(byte => byte.toString(16).padStart(2, '0')).join('')
+    assert.equal(digest, expected, `${name} was applied in production; add a new migration instead of editing it`)
+  }
+})
+
+test('0011 repairs the production 0010 schema so property detail and contract queries stop failing', async () => {
+  const production = await mf.getD1Database('MIGRATION_PRODUCTION') as unknown as D1Database
+  await applyMigrations(production, name => name < '0011')
+  const property = await createProperty('Production upgrade', { enteredAddress: 'Single match' })
+  const { stage: _stage, ...data } = property
+  await production.prepare('INSERT INTO users(id,name,stamp) VALUES(?,?,?)').bind(user.id, user.name, user.stamp).run()
+  await production.prepare('INSERT INTO bins(id,owner_id,name,color,position) VALUES(?,?,?,?,?)').bind(bin.id, user.id, bin.name, bin.color, bin.position).run()
+  await production.prepare("INSERT INTO properties(id,owner_id,bin_id,creator_id,created_at,updated_by,updated_at,version,data,stage) VALUES(?,?,?,?,?,?,?,?,?,'Pending')")
+    .bind(data.id, user.id, data.binId, user.id, data.createdAt, user.id, data.updatedAt, data.version, JSON.stringify(data)).run()
+  const now = new Date().toISOString()
+  await production.prepare("INSERT INTO property_documents(id,property_id,owner_id,r2_key,filename,size,sha256,verified_address,created_at,verified_at) VALUES('legacy-doc',?,?,'legacy/key.pdf','legacy.pdf',10,?,'456 oak',?,?)")
+    .bind(data.id, user.id, 'a'.repeat(64), now, now).run()
+  const productionEnv = { ...env, DB: production, APP_ORIGIN: origin }
+  await assert.rejects(verifiedContract(productionEnv, property), /no such column: storage_scope/, 'the deployed code fails on the applied 0010 schema')
+  await assert.rejects(listContracts(productionEnv, property, user), /no such column: storage_scope/)
+
+  const tables = (await production.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").all<{ name: string }>()).results
+  const snapshot = []
+  for (const { name } of tables) {
+    const columns = (await production.prepare(`PRAGMA table_info("${name}")`).all<{ name: string }>()).results.map(column => `"${column.name}"`).join(',')
+    const query = `SELECT ${columns} FROM "${name}" ORDER BY rowid`
+    snapshot.push({ query, rows: (await production.prepare(query).all()).results })
+  }
+  await applyMigrations(production, name => name.startsWith('0011'))
+  for (const entry of snapshot) assert.deepEqual((await production.prepare(entry.query).all()).results, entry.rows, entry.query)
+  assert.equal(await production.prepare("SELECT storage_scope FROM property_documents WHERE id='legacy-doc'").first('storage_scope'), 'unscoped')
+  assert.equal(await verifiedContract(productionEnv, property), false, 'unattributed legacy documents fail closed')
+  assert.deepEqual(await listContracts(productionEnv, property, user), [])
+  assert.match(String(await production.prepare("SELECT sql FROM sqlite_master WHERE name='property_documents_match'").first('sql')), /storage_scope/)
+  for (const name of ['ai_creation_rule', 'ai_property_change', 'ai_reminder_delivery'])
+    assert.match(String(await production.prepare('SELECT sql FROM sqlite_master WHERE type=? AND name=?').bind('trigger', name).first('sql')), /json_set\([^)]*'\$\.stage'/)
+  await production.prepare('INSERT INTO ai_rules(property_id,owner_id,rule_json,updated_by) VALUES(?,?,?,?)')
+    .bind(data.id, user.id, JSON.stringify({ enabled: true, triggers: ['field_change'], watchedFields: ['stage'], fields: ['stage'] }), user.id).run()
+  await production.prepare("UPDATE properties SET stage='Closed',version=version+1 WHERE id=?").bind(data.id).run()
+  assert.equal(JSON.parse(String(await production.prepare('SELECT payload FROM ai_jobs WHERE property_id=?').bind(data.id).first('payload'))).stage, 'Closed')
+  assert.deepEqual((await production.prepare('PRAGMA foreign_key_check').all()).results, [])
 })
