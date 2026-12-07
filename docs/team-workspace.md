@@ -1,14 +1,14 @@
 # Team Workspace
 
-**Status: implemented, but dormant until approved.** Migration `0012_team_workspace.sql` adds structure only. Behaviour stays the same until an operator inserts a `workspaces` row with `ops/team-workspace/enable.sql`. This branch has not changed production permissions, the Cloudflare Access application, or any remote database.
+**Status: approved for release.** On 2026-12-07 the user approved the one-team release, with team members allowed to edit and existing members' records backfilled. Migration `0012_team_workspace.sql` adds structure only. Behaviour changes only once an operator inserts a `workspaces` row with `ops/team-workspace/enable.sql`.
 
-## Provisional assumptions (not yet confirmed by the user)
+## Approved assumptions
 
 1. **Team boundary.** The current RE:OPS Cloudflare Access application defines exactly one team. Everyone its Allow policy admits belongs to the team. This excludes everyone else in the Cloudflare account and any email domain.
 2. **Permissions.** Team members can view and edit shared operational data.
-3. **Existing records.** Existing records join the team only through the separately approved `backfill.sql`.
+3. **Existing records.** Existing records join the team through `backfill.sql`.
 
-Each assumption must be confirmed before live rollout. The workspace boundary sits outside the code in the Access policy, so widening that policy widens the team.
+The workspace boundary sits outside the code in the Access policy, so widening that policy widens the team.
 
 ## Design
 
@@ -50,19 +50,28 @@ Running `backfill.sql` makes the following visible to every roster member for ea
 - Contacts and link notes the owner previously kept private on that property. Their contact book itself and unrelated contacts stay private.
 - Existing `viewer` grants no longer limit roster members on team properties, because the workspace grants edit.
 
-Properties owned by identities who have not signed in since `enable.sql` stay private. Rerun the idempotent backfill once they join.
+Properties owned by identities not yet on the roster stay private. Rerun the idempotent backfill once they join.
 
 ## Rollout order
 
 1. Confirm the three assumptions and the backfill disclosure.
 2. Export a private production D1 backup and verify it.
-3. Rehearse `0012`, `enable.sql` and `backfill.sql` on an isolated copy. **Never use a Preview:** both Preview D1 bindings target production. Check row/table hashes and `PRAGMA foreign_key_check`.
+3. Rehearse `0012`, `enable.sql`, roster seeding and `backfill.sql` on an isolated copy. **Never use a Preview:** both Preview D1 bindings target production. Check row/table hashes and `PRAGMA foreign_key_check`.
 4. Apply `0012` to production **before** this code reaches `main`. Workers Builds deploys `main` automatically, and the new code queries `workspace_id`/`workspace_members`, so it fails without `0012`. Old code ignores the new structure.
 5. Merge and deploy the code. Without a workspace row, behaviour is identical to today.
-6. With approval, run `enable.sql`. New properties become team-visible as members sign in.
-7. With separate approval, run `backfill.sql`.
+6. With approval, run `enable.sql`. Members join the roster on their next signed-in request.
+7. Seed the roster for existing users, so the backfill does not wait for each one to sign in. Seed only users whose identity is under the bound issuer **and** whose email appears in the Access application's current Allow policy, read from the Cloudflare API rather than assumed. Use their exact IDs, with no pattern:
+   `INSERT OR IGNORE INTO workspace_members(workspace_id,user_id) VALUES('reops-team','<issuer>|<sub>');`
+   Stop if `users` contains a human identity the policy does not admit.
+8. With approval, run `backfill.sql`.
 
 **Rollback:** `rollback.sql` sets `active=0`, which takes effect on the next request without deleting data. Team properties then revert to creator plus explicit grants. Members lose access to team properties they did not create and were not individually granted.
+
+## Adding or removing a teammate
+
+- **Add:** put their email in the RE:OPS Access application's Allow policy (Zero Trust, then Access, then Applications, then RE:OPS). On their first signed-in request, `authenticate()` verifies the Access token for the bound issuer and audience and adds them to `workspace_members`. They immediately see and can edit every team property. No SQL is needed.
+- **Earlier private records:** if the new teammate already owned private properties from an earlier session, rerun `backfill.sql` once to share them.
+- **Remove:** take their email out of the Access policy. Then run `DELETE FROM workspace_members WHERE workspace_id='reops-team' AND user_id='<issuer>|<sub>';` so background jobs stop treating them as a member.
 
 ## Hazards
 
