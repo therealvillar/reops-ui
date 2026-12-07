@@ -1,5 +1,6 @@
 import type { EnrichmentJob, EnrichmentSource, Property, PropertyResearch, ResearchLocation, SourceAttribute, SourceRecord } from '../shared/types'
 import type { Env } from './index'
+import { workspaceRoster } from './access'
 import { assert, HttpError } from './validation'
 
 const sourceId = 'philadelphia_opa'
@@ -275,8 +276,8 @@ async function processJob(env: Env, job: JobRow): Promise<void> {
     if (!row) throw new HttpError(403, 'Property ownership changed')
     const property = JSON.parse(row.data) as Property
     if (claimed.requested_by !== 'system:enricher' && claimed.requested_by !== claimed.owner_id) {
-      const grant = await env.DB.prepare("SELECT 1 FROM property_members WHERE property_id=? AND user_id=? AND role='editor'")
-        .bind(property.id, claimed.requested_by).first()
+      const grant = await env.DB.prepare(`SELECT 1 FROM properties p WHERE p.id=? AND (EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor') OR ${workspaceRoster('p', '?')})`)
+        .bind(property.id, claimed.requested_by, claimed.requested_by).first()
       if (!grant) throw new HttpError(403, 'Enrichment requester access was revoked before execution')
     }
     let status: EnrichmentJob['status'] = 'manual_review'
@@ -293,15 +294,15 @@ async function processJob(env: Env, job: JobRow): Promise<void> {
       const identity = await env.DB.prepare('SELECT identifier_value FROM property_identity WHERE property_id=? AND source_id=? AND matched_address=? ORDER BY verified_at DESC LIMIT 1')
         .bind(property.id, sourceId, property.normalizedAddress).first<{ identifier_value: string }>()
       const candidates = await sourceRows(property, identity?.identifier_value ?? null)
-      const current = await env.DB.prepare("SELECT p.version FROM properties p WHERE p.id=? AND p.owner_id=? AND json_extract(p.data,'$.normalizedAddress')=? AND (? IN (p.owner_id,'system:enricher') OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor'))")
-        .bind(property.id, claimed.owner_id, property.normalizedAddress, claimed.requested_by, claimed.requested_by).first<{ version: number }>()
+      const current = await env.DB.prepare(`SELECT p.version FROM properties p WHERE p.id=? AND p.owner_id=? AND json_extract(p.data,'$.normalizedAddress')=? AND (? IN (p.owner_id,'system:enricher') OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor') OR ${workspaceRoster('p', '?')})`)
+        .bind(property.id, claimed.owner_id, property.normalizedAddress, claimed.requested_by, claimed.requested_by, claimed.requested_by).first<{ version: number }>()
       if (!current || current.version !== property.version) throw new HttpError(409, 'Property changed during lookup; refresh the match for the current address')
       const matches = candidates.filter(candidate => matchRow(property, candidate, identity?.identifier_value ?? null))
       if (matches.length === 1 && /^[A-Za-z0-9-]{5,32}$/.test(matches[0].parcel_number?.toString() ?? '')) {
         const parcel = matches[0].parcel_number!.toString()
         const principal = claimed.requested_by === 'system:enricher' ? claimed.owner_id : claimed.requested_by
-        const duplicate = await env.DB.prepare("SELECT i.property_id FROM property_identity i JOIN properties p ON p.id=i.property_id WHERE i.jurisdiction='philadelphia' AND i.identifier_type='opa_parcel_number' AND i.identifier_value=? AND i.property_id!=? AND json_extract(p.data,'$.normalizedAddress')=i.matched_address AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?)) LIMIT 1")
-          .bind(parcel, property.id, principal, principal).first<{ property_id: string }>()
+        const duplicate = await env.DB.prepare(`SELECT i.property_id FROM property_identity i JOIN properties p ON p.id=i.property_id WHERE i.jurisdiction='philadelphia' AND i.identifier_type='opa_parcel_number' AND i.identifier_value=? AND i.property_id!=? AND json_extract(p.data,'$.normalizedAddress')=i.matched_address AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?) OR ${workspaceRoster('p', '?')}) LIMIT 1`)
+          .bind(parcel, property.id, principal, principal, principal).first<{ property_id: string }>()
         if (duplicate) message = `OPA parcel is already linked to another accessible property (${duplicate.property_id}); review duplicates before associating.`
         else {
           await saveMatch(env, property, matches[0], Boolean(identity))

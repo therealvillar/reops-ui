@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, rm } from 'node:fs/promises'
+import { readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { contactMatchKey, contactsMatch, normalizeContactText } from '../shared/contacts'
@@ -81,9 +81,10 @@ before(async () => {
   }), resourceTmpPath: runtimeDirectory })
   db = await mf.getD1Database('DB') as unknown as D1Database
   // Isolated, nonpersistent test schema only; no Wrangler/local/remote database is migrated.
-  for (const name of ['0001_initial.sql', '0002_property_members.sql', '0009_property_contacts.sql']) {
-    const schema = await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8')
-    for (const sql of schema.match(/CREATE TRIGGER[\s\S]*?END;|(?:PRAGMA|CREATE TABLE|CREATE INDEX)[\s\S]*?;/g)!) await db.prepare(sql).run()
+  const directory = new URL('../migrations/', import.meta.url)
+  for (const name of (await readdir(directory)).filter(name => name.endsWith('.sql')).sort()) {
+    const schema = await readFile(new URL(name, directory), 'utf8')
+    for (const sql of schema.match(/CREATE TRIGGER[\s\S]*?END;|(?:PRAGMA|CREATE TABLE|CREATE INDEX|DROP TRIGGER|DROP INDEX|ALTER TABLE|INSERT|UPDATE)[\s\S]*?;/g)!) await db.prepare(sql).run()
   }
   for (const owner of ['fixture-owner-a', 'fixture-owner-b', 'fixture-viewer']) {
     await db.prepare('INSERT INTO users(id,name,stamp) VALUES(?,?,?)').bind(owner, owner, owner).run()
@@ -208,4 +209,24 @@ test('D1 enforces contact ownership in links even if application prevalidation i
   ]), /FOREIGN KEY constraint failed/)
   assert.equal(await db.prepare('SELECT id FROM properties WHERE id=?').bind('property-fk-target').first(), null)
   await assert.rejects(db.prepare('UPDATE contacts SET owner_id=? WHERE id=?').bind('fixture-owner-b', contact.id).run(), /immutable contact owner/)
+})
+
+test('D1 team workspace shows current members their colleagues\u2019 property links but never contact books or outsider links', async () => {
+  const [ownerContact] = await save('property-team', [{ name: 'Team Shared Entity', emails: ['team-shared@example.test'], notes: 'Team visible note' }])
+  await db.batch([
+    db.prepare("INSERT INTO workspaces(id,name,access_issuer,access_aud) VALUES('fixture-team','Fixture Team','https://fixture.example','fixture-aud')"),
+    db.prepare("INSERT INTO workspace_members(workspace_id,user_id) VALUES('fixture-team','fixture-owner-a'),('fixture-team','fixture-owner-b')"),
+    db.prepare("UPDATE properties SET workspace_id='fixture-team' WHERE id='property-team'"),
+  ])
+  assert.deepEqual(await propertyContacts(db, 'fixture-owner-b', 'property-team', 'fixture-team'), [ownerContact])
+  assert.deepEqual(await propertyContacts(db, 'fixture-owner-b', 'property-team'), [], 'no trusted workspace means no team visibility')
+  assert.deepEqual(await propertyContacts(db, 'fixture-viewer', 'property-team', 'other-team'), [])
+  await assert.rejects(contactInsertStatements(db, 'fixture-owner-b', 'property-team', validateContacts([{ existingId: ownerContact.id }])),
+    error => error instanceof HttpError && error.status === 404)
+  const history = await db.prepare("SELECT actor_id AS actor, action FROM property_history WHERE property_id='property-team' AND action LIKE 'workspace_%'").all()
+  assert.deepEqual(history.results, [{ actor: 'system:workspace', action: 'workspace_shared' }])
+  await db.prepare("DELETE FROM workspace_members WHERE workspace_id='fixture-team' AND user_id='fixture-owner-a'").run()
+  assert.deepEqual(await propertyContacts(db, 'fixture-owner-b', 'property-team', 'fixture-team'), [], 'a removed member\u2019s links leave the team view')
+  assert.deepEqual(await propertyContacts(db, 'fixture-owner-a', 'property-team'), [ownerContact], 'the creator keeps their own link')
+  await assert.rejects(db.prepare("UPDATE properties SET workspace_id='other' WHERE id='property-team'").run(), /cannot move between workspaces/)
 })

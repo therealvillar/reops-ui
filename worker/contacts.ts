@@ -1,5 +1,6 @@
 import { CONTACT_LIMITS, CONTACT_RELATIONSHIPS, contactMatchKey, normalizeContactText } from '../shared/contacts'
 import type { Contact, ContactDraft, ContactRelationship, PropertyContact } from '../shared/contacts'
+import { workspaceRoster } from './access'
 import { assert, keys, object, text } from './validation'
 
 function contactText(value: unknown, label: string, max: number, allowEmpty = false): string {
@@ -93,15 +94,19 @@ export async function contactInsertStatements(db: D1Database, userId: string, pr
   return statements
 }
 
-/** A property grant never grants access to another user's private contacts or link notes. */
-export async function propertyContacts(db: D1Database, userId: string, propertyId: string): Promise<PropertyContact[]> {
+/**
+ * A per-record grant never grants access to another user's private contacts or link notes. On a workspace property, links
+ * made by current members of that active workspace are visible to the workspace; contact address books stay per-user.
+ */
+export async function propertyContacts(db: D1Database, userId: string, propertyId: string, workspaceId: string | null = null): Promise<PropertyContact[]> {
   text(userId, 'user ID', 500); text(propertyId, 'property ID', 300)
   const rows = await db.prepare(`SELECT ${contactColumns},pc.property_id AS propertyId,pc.relationship,pc.notes,pc.created_at AS linkedAt
     FROM property_contacts pc JOIN contacts c ON c.id=pc.contact_id AND c.owner_id=pc.owner_id
     JOIN properties p ON p.id=pc.property_id
-    WHERE pc.property_id=? AND pc.owner_id=? AND c.owner_id=?
-      AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?))
-    ORDER BY pc.created_at,c.id`).bind(propertyId, userId, userId, userId, userId)
+    WHERE pc.property_id=?
+      AND (pc.owner_id=? OR (p.workspace_id IS NOT NULL AND p.workspace_id=? AND ${workspaceRoster('p', 'pc.owner_id')}))
+      AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?) OR (p.workspace_id IS NOT NULL AND p.workspace_id=?))
+    ORDER BY pc.created_at,c.id`).bind(propertyId, userId, workspaceId, userId, userId, workspaceId)
     .all<ContactRow & Pick<PropertyContact, 'propertyId' | 'relationship' | 'notes' | 'linkedAt'>>()
   return rows.results.map(row => ({ ...contactModel(row), propertyId: row.propertyId, relationship: row.relationship, notes: row.notes, linkedAt: row.linkedAt }))
 }

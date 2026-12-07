@@ -5,10 +5,12 @@ import type { ResearchKind } from './research-data'
 import type { PropertyContact } from './contacts'
 import type { PipelineStage, TaskType } from './pipeline'
 
+export interface Workspace { id: string; name: string }
 export interface User {
   id: string
   name: string
   stamp: string
+  workspace?: Workspace | null
 }
 export interface Property {
   id: string
@@ -42,7 +44,7 @@ export interface Reminder {
   id: string; propertyId: string; title: string; dueAt: string; timeZone: string
   taskType: TaskType; notes: string
   state: 'scheduled' | 'delivered' | 'completed' | 'cancelled' | 'failed'
-  error: string | null; createdBy: string
+  error: string | null; createdBy: string; createdByName?: string
 }
 export interface ContractDocument {
   id: string; propertyId: string; filename: string; size: number; sha256: string
@@ -66,7 +68,9 @@ export interface AIRule {
   watchedFields: string[]
   fields: string[]
 }
+export interface PropertyAccess { edit: boolean; contracts: boolean; team: boolean }
 export interface Detail {
+  access?: PropertyAccess
   contacts?: PropertyContact[]
   contracts: ContractDocument[]
   contractVerified: boolean

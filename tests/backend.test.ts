@@ -160,7 +160,7 @@ before(async () => {
     ['/app.css', await readFile(new URL('../src/style.css', import.meta.url), 'utf8')],
   ])
   mf = new Miniflare({ ...convertV4MiniflareOptions({
-    modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-11-02', d1Databases: ['DB', 'MIGRATION_BASE', 'MIGRATION_PRODUCTION'], r2Buckets: ['CONTRACTS'],
+    modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-11-02', d1Databases: ['DB', 'MIGRATION_BASE', 'MIGRATION_PRODUCTION', 'MIGRATION_TEAM'], r2Buckets: ['CONTRACTS'],
     serviceBindings: { ASSETS: (request: Request) => {
       const path = new URL(request.url).pathname
       const content = assetFiles.get(path)
@@ -1898,6 +1898,7 @@ test('migrations already applied in production are never edited', async () => {
     '0008_area_searches.sql': 'd98d296da51608b1112553e058b249e47f6bbb56ce213fa7b625928ff563c593',
     '0009_property_contacts.sql': '7549c0f1bb3e0d74d74543863994727f05ed21064945fdf1cce57c2efc4c1c88',
     '0010_pipeline_contracts.sql': '984b695f2b4b4c4fe96ad668f7f23c8eed388637e645b8c075f74d4c52939aa0',
+    '0011_contract_scope_ai_stage.sql': '59d3389c3a9fe317d30aaeda8d86704d317866eb0118e63b99eb487dfce7248a',
   }
   for (const [name, expected] of Object.entries(applied)) {
     const text = (await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
@@ -1942,4 +1943,239 @@ test('0011 repairs the production 0010 schema so property detail and contract qu
   await production.prepare("UPDATE properties SET stage='Closed',version=version+1 WHERE id=?").bind(data.id).run()
   assert.equal(JSON.parse(String(await production.prepare('SELECT payload FROM ai_jobs WHERE property_id=?').bind(data.id).first('payload'))).stage, 'Closed')
   assert.deepEqual((await production.prepare('PRAGMA foreign_key_check').all()).results, [])
+})
+
+/** Runs an operator script from ops/team-workspace the way `wrangler d1 execute --file` would, ignoring commented-out SQL. */
+async function teamScript(database: { prepare(sql: string): { run(): Promise<unknown> } }, name: string) {
+  const script = (await readFile(new URL(`../ops/team-workspace/${name}`, import.meta.url), 'utf8')).replace(/^\s*--.*$/gm, '')
+  for (const sql of script.match(/(?:INSERT|UPDATE)[\s\S]*?;/g)!) await database.prepare(sql).run()
+}
+async function tableSnapshot(database: D1Database, skipColumn = '') {
+  const tables = (await database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").all<{ name: string }>()).results
+  const snapshot: { table: string; query: string; rows: unknown[] }[] = []
+  for (const { name } of tables) {
+    const columns = (await database.prepare(`PRAGMA table_info("${name}")`).all<{ name: string }>()).results
+      .filter(column => column.name !== skipColumn).map(column => `"${column.name}"`).join(',')
+    const query = `SELECT ${columns} FROM "${name}" ORDER BY rowid`
+    snapshot.push({ table: name, query, rows: (await database.prepare(query).all()).results })
+  }
+  return snapshot
+}
+
+test('team workspace members share one dataset with preserved attribution; outsiders, private records, and deactivation stay closed', async () => {
+  tokens.carol = await token('carol'); tokens.dave = await token('dave')
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => upstream(new Request(input, init))) as typeof fetch
+  try {
+    const carol = (await api<User>('me', 'GET', undefined, 'carol')).data
+    assert.equal(carol.workspace, null, 'no workspace exists until an operator enables one')
+    const carolBin = (await api<Bin[]>('bins', 'GET', undefined, 'carol')).data[0]
+    const create = async (name: string, extras: Record<string, unknown> = {}) => {
+      const created = await api<Property>('properties', 'POST', { name, enteredAddress: '123 Main', binId: carolBin.id, tags: ['lead'], attributes: { price: 100 },
+        unlocatedDraft: true, allowDuplicate: true, ...extras }, 'carol')
+      assert.equal(created.status, 201, JSON.stringify(created.data))
+      return created.data
+    }
+    const board = async (who: string) => (await api<Property[]>('properties', 'GET', undefined, who)).data.map(p => `${p.id}:${p.stage}:${p.name}`).sort()
+    const privateBefore = await create('Private before enable')
+    assert.equal((await api(`properties/${privateBefore.id}`, 'GET', undefined, 'dave')).status, 404)
+
+    const now = new Date().toISOString()
+    await db.batch([
+      db.prepare("INSERT INTO workspaces(id,name,access_issuer,access_aud) VALUES('outside-team','Outside Team',?,'outside-audience')").bind(issuer),
+      db.prepare("INSERT INTO users(id,name,stamp) VALUES('outside-user','outsider@example.com','OUTSIDE1')"),
+      db.prepare("INSERT INTO workspace_members(workspace_id,user_id) VALUES('outside-team','outside-user')"),
+      db.prepare("INSERT INTO bins(id,owner_id,name,color,position) VALUES('bin:outside','outside-user','Inbox','#123456',0)"),
+      db.prepare("INSERT INTO properties(id,owner_id,bin_id,creator_id,created_at,updated_by,updated_at,data,workspace_id) VALUES('outside-property','outside-user','bin:outside','outside-user',?,'outside-user',?,?,'outside-team')")
+        .bind(now, now, JSON.stringify({ id: 'outside-property', name: 'Outside', enteredAddress: '1 Outside St' })),
+      db.prepare("INSERT INTO workspaces(id,name,access_issuer,access_aud) VALUES('reops-team','RE:OPS Team',?,'test-audience')").bind(issuer),
+    ])
+    const team = { id: 'reops-team', name: 'RE:OPS Team' }
+    assert.deepEqual((await api<User>('me', 'GET', undefined, 'carol')).data.workspace, team)
+    const dave = (await api<User>('me', 'GET', undefined, 'dave')).data
+    assert.deepEqual(dave.workspace, team)
+    assert.equal((await api(`properties/${privateBefore.id}`, 'GET', undefined, 'dave')).status, 404, 'enabling never discloses existing records')
+    assert.equal((await api('properties', 'POST', { name: 'Forged', enteredAddress: '', unlocatedDraft: true, binId: carolBin.id, workspaceId: 'outside-team' }, 'carol')).status, 400,
+      'a client-supplied workspace is rejected, not trusted')
+
+    const shared = await create('Team shared', { enteredAddress: 'Single match',     contacts: [{ name: 'Team Seller Entity', mailingAddress: '9 Team Way', phones: [], emails: [], relationship: 'owner', notes: 'Seller prefers mornings' }] })
+    const path = `properties/${shared.id}`
+    const daveView = (await api<Detail>(path, 'GET', undefined, 'dave')).data
+    assert.deepEqual(daveView.access, { edit: true, contracts: true, team: true })
+        assert.deepEqual(daveView.contacts!.map(contact => [contact.name, contact.notes]), [['Team Seller Entity', 'Seller prefers mornings']])
+    assert.deepEqual(await board('dave'), [`${shared.id}:Working:Team shared`])
+    for (const who of ['carol', 'dave']) assert.ok((await api<Dashboard>('dashboard', 'GET', undefined, who)).data.needsTaskPropertyIds.includes(shared.id), who)
+
+    const edited = await api<Property>(path, 'PATCH', { version: shared.version, name: 'Team shared, edited' }, 'dave')
+    assert.equal(edited.status, 200, JSON.stringify(edited.data))
+    assert.equal(edited.data.creatorId, carol.id); assert.equal(edited.data.createdAt, shared.createdAt); assert.equal(edited.data.updatedBy, dave.id)
+    assert.equal((await api(`${path}/notes`, 'POST', { body: 'Dave called the seller' }, 'dave')).status, 201)
+    const dueAt = new Date(Date.now() + 86400000).toISOString()
+    const task = await api<Reminder>(`${path}/reminders`, 'POST', { taskType: 'Follow Up', notes: 'Send comps', dueAt, timeZone: 'UTC' }, 'dave')
+    assert.equal(task.status, 201, JSON.stringify(task.data))
+    for (const who of ['carol', 'dave']) {
+      const dashboard = (await api<Dashboard>('dashboard', 'GET', undefined, who)).data
+      const upcoming = dashboard.upcoming.find(item => item.id === task.data.id)
+      assert.equal(upcoming?.createdBy, dave.id, who); assert.equal(upcoming?.createdByName, 'dave@example.com', who)
+      assert.equal(dashboard.needsTaskPropertyIds.includes(shared.id), false, who)
+    }
+
+    const bytes = textPdf('Purchase agreement for 456 Oak Street, Springfield NY 12345.')
+    const uploaded = await contractUpload(shared, bytes, 'dave')
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data))
+    assert.deepEqual({ ...await db.prepare('SELECT owner_id AS owner,uploaded_by AS uploader FROM property_documents WHERE id=?').bind(uploaded.data.id).first() },
+      { owner: carol.id, uploader: dave.id })
+    assert.deepEqual((await api<Detail>(path, 'GET', undefined, 'carol')).data.contracts.map(document => document.id), [uploaded.data.id])
+    const download = await mf.dispatchFetch(`${origin}/api/${path}/contracts/${uploaded.data.id}`, { headers: { 'Cf-Access-Jwt-Assertion': tokens.carol } })
+    assert.equal(download.status, 200)
+    assert.deepEqual(new Uint8Array(await download.arrayBuffer()), bytes)
+    const version = (await api<Detail>(path, 'GET', undefined, 'dave')).data.property.version
+    const contracted = await api<Property>(path, 'PATCH', { version, stage: 'Contracted' }, 'dave')
+    assert.equal(contracted.status, 200, JSON.stringify(contracted.data))
+    assert.deepEqual(await board('dave'), [`${shared.id}:Contracted:Team shared, edited`])
+    assert.deepEqual(await board('carol'), [`${privateBefore.id}:Working:Private before enable`, `${shared.id}:Contracted:Team shared, edited`].sort())
+
+    const ownerView = (await api<Detail>(path, 'GET', undefined, 'carol')).data
+    const actors = (action: string) => ownerView.history.filter(entry => entry.action === action).map(entry => entry.actorId)
+    assert.deepEqual(actors('created'), [carol.id])
+    assert.ok(actors('updated').includes(dave.id))
+    assert.deepEqual(actors('reminder_created'), [dave.id])
+    assert.deepEqual(actors('contract_verified'), [dave.id])
+    assert.deepEqual(actors('stage_changed'), [dave.id])
+    assert.equal(ownerView.notes.at(-1)?.actorId, dave.id)
+
+    for (const who of ['carol', 'dave']) {
+      assert.equal((await api('properties/outside-property', 'GET', undefined, who)).status, 404, who)
+      assert.equal((await api('properties/outside-property', 'PATCH', { version: 1, name: 'Cross-team edit' }, who)).status, 404, who)
+      assert.equal((await api('properties/outside-property/reminders', 'POST', { taskType: 'Follow Up', dueAt, timeZone: 'UTC' }, who)).status, 404, who)
+      assert.equal((await api('properties/outside-property/contracts/any', 'GET', undefined, who)).status, 404, who)
+      assert.equal((await board(who)).some(entry => entry.startsWith('outside-property')), false, who)
+    }
+    const outsideToken = await new SignJWT({ email: 'outsider@example.com' }).setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
+      .setIssuer(issuer).setAudience('outside-audience').setSubject('outside-user').setIssuedAt().setExpirationTime('1h').sign(privateKey)
+    assert.equal((await api(path, 'GET', undefined, outsideToken)).status, 401, 'another Access application cannot reach this team')
+
+    await db.prepare('UPDATE reminders SET due_at=?,updated_by=? WHERE id=?').bind(new Date(Date.now() - 60000).toISOString(), dave.id, task.data.id).run()
+    await scheduledWork(env)
+    assert.ok((await api<Notification[]>('notifications', 'GET', undefined, 'dave')).data.some(notification => notification.propertyId === shared.id))
+    assert.equal((await api<Notification[]>('notifications', 'GET', undefined, 'carol')).data.some(notification => notification.propertyId === shared.id), false,
+      'notifications stay personal to the task creator')
+
+    await teamScript(db, 'backfill.sql')
+    await teamScript(db, 'backfill.sql')
+    assert.deepEqual(await board('dave'), await board('carol'))
+    const backfilled = (await api<Detail>(`properties/${privateBefore.id}`, 'GET', undefined, 'dave')).data
+    assert.deepEqual(backfilled.history.filter(entry => entry.action.startsWith('workspace_')).map(entry => [entry.action, entry.actorId]),
+      [['workspace_shared', 'system:workspace']])
+    assert.equal(backfilled.property.version, privateBefore.version); assert.equal(backfilled.property.updatedBy, carol.id)
+
+    const job = await api<AIJob>(`${path}/ai`, 'POST', { fields: ['name'], idempotencyKey: 'team-member-request' }, 'dave')
+    assert.equal(job.status, 202, JSON.stringify(job.data))
+    assert.ok((await api<Detail>(path, 'GET', undefined, 'carol')).data.aiJobs.some(item => item.id === job.data.id))
+    // The route also starts processing through waitUntil; let that attempt settle so the queue below is deterministic.
+    for (let wait = 0; wait < 50; wait++) {
+      const row = await db.prepare('SELECT state,attempts FROM ai_jobs WHERE id=?').bind(job.data.id).first<{ state: string; attempts: number }>()
+      if (row && row.attempts > 0 && row.state !== 'running') break
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    const current = (await api<Detail>(path, 'GET', undefined, 'dave')).data.property
+    const allowed = await enqueueManual(env, dave.id, current, ['name'], 'team-member-allowed', 'reops-team')
+    aiCalls = []
+    await processJobs(env)
+    assert.equal(await db.prepare('SELECT state FROM ai_jobs WHERE id=?').bind(allowed.id).first('state'), 'successful')
+    assert.equal(aiCalls.length, 1)
+    const queued = await enqueueManual(env, dave.id, current, ['name'], 'team-member-revoked', 'reops-team')
+    await teamScript(db, 'rollback.sql')
+    aiCalls = []
+    await processJobs(env)
+    const afterRollback = (await api<Detail>(path, 'GET', undefined, 'carol')).data
+    const revoked = afterRollback.aiJobs.find(item => item.id === queued.id)!
+    assert.equal(revoked.state, 'failed'); assert.match(revoked.error!, /authorization.*revoked/i)
+    assert.equal(aiCalls.length, 0)
+    assert.equal((await api<User>('me', 'GET', undefined, 'dave')).data.workspace, null)
+    assert.equal((await api(path, 'GET', undefined, 'dave')).status, 404)
+    assert.deepEqual(await board('dave'), [])
+    assert.equal((await api<Dashboard>('dashboard', 'GET', undefined, 'dave')).data.upcoming.some(item => item.propertyId === shared.id), false)
+    assert.equal(afterRollback.access?.contracts, true, 'the creator keeps the property and its contracts')
+    assert.deepEqual(afterRollback.contracts.map(document => document.id), [uploaded.data.id])
+  } finally {
+    globalThis.fetch = originalFetch
+    await db.prepare("UPDATE workspaces SET active=0 WHERE id IN ('reops-team','outside-team')").run()
+  }
+})
+
+test('0012 keeps production-shaped data private until approved scripts enable and back-fill one Access-bound team', async () => {
+  const database = await mf.getD1Database('MIGRATION_TEAM') as unknown as D1Database
+  await applyMigrations(database, name => name < '0012')
+  const accessIssuer = 'https://anthonyvillar.cloudflareaccess.com'
+  const [memberA, memberB, absent] = ['member-a', 'member-b', 'not-signed-in'].map(sub => `${accessIssuer}|${sub}`)
+  const now = new Date().toISOString(), due = new Date(Date.now() + 86400000).toISOString()
+  await database.batch([memberA, memberB, absent].flatMap((id, index) => [
+    database.prepare('INSERT INTO users(id,name,stamp) VALUES(?,?,?)').bind(id, `member${index}@example.com`, `STAMP${index}`),
+    database.prepare("INSERT INTO bins(id,owner_id,name,color,position) VALUES(?,?,'Inbox','#64748b',0)").bind(`inbox:${id}`, id),
+    database.prepare("INSERT INTO properties(id,owner_id,bin_id,creator_id,created_at,updated_by,updated_at,version,data,stage) VALUES(?,?,?,?,?,?,?,3,?,'Pending')")
+      .bind(`property-${index}`, id, `inbox:${id}`, id, now, id, now, JSON.stringify({ id: `property-${index}`, enteredAddress: `${index} Fixture St` })),
+  ]))
+  await database.batch([
+    database.prepare("INSERT INTO reminders(id,property_id,owner_id,title,due_at,time_zone,created_by,updated_by) VALUES('fixture-task','property-0',?,'Follow Up',?,'UTC',?,?)").bind(memberA, due, memberA, memberA),
+    database.prepare("INSERT INTO property_members(property_id,user_id,role) VALUES('property-0',?,'viewer')").bind(absent),
+    database.prepare("INSERT INTO property_documents(id,property_id,owner_id,r2_key,filename,size,sha256,verified_address,created_at,verified_at,storage_scope) VALUES('fixture-doc','property-0',?,'property-0/fixture.pdf','contract.pdf',10,?,'0 fixture',?,?,'fixture-scope')")
+      .bind(memberA, 'b'.repeat(64), now, now),
+  ])
+  const before = await tableSnapshot(database)
+  await applyMigrations(database, name => name.startsWith('0012'))
+  for (const entry of before) {
+    const rows = (await database.prepare(entry.query).all<{ id?: string }>()).results
+    assert.deepEqual(entry.table === 'users' ? rows.filter(row => row.id !== 'system:workspace') : rows, entry.rows, entry.query)
+  }
+  assert.equal(await database.prepare("SELECT name FROM users WHERE id='system:workspace'").first('name'), 'Team Workspace')
+  assert.equal(await database.prepare('SELECT count(*) AS total FROM workspaces').first('total'), 0, '0012 alone shares nothing')
+  assert.equal(await database.prepare('SELECT count(*) AS total FROM properties WHERE workspace_id IS NOT NULL').first('total'), 0)
+  assert.equal(await database.prepare("SELECT uploaded_by FROM property_documents WHERE id='fixture-doc'").first('uploaded_by'), null)
+
+  await teamScript(database, 'enable.sql')
+  const wrangler = await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8')
+  const domains = new Set([...wrangler.matchAll(/"ACCESS_TEAM_DOMAIN":\s*"([^"]+)"/g)].map(match => `https://${match[1]}`))
+  const audiences = new Set([...wrangler.matchAll(/"ACCESS_AUD":\s*"([^"]+)"/g)].map(match => match[1]))
+  assert.equal(domains.size, 1); assert.equal(audiences.size, 1)
+  assert.deepEqual({ ...await database.prepare("SELECT access_issuer AS issuer,access_aud AS audience,active FROM workspaces WHERE id='reops-team'").first() },
+    { issuer: [...domains][0], audience: [...audiences][0], active: 1 }, 'enable.sql binds exactly the deployed Access application')
+  for (const id of [memberA, memberB]) await database.prepare(`INSERT OR IGNORE INTO workspace_members(workspace_id,user_id)
+    SELECT id,? FROM workspaces WHERE access_issuer=? AND access_aud=? AND active=1`).bind(id, accessIssuer, [...audiences][0]).run()
+  assert.equal(await database.prepare('SELECT count(*) AS total FROM properties WHERE workspace_id IS NOT NULL').first('total'), 0, 'enable.sql alone shares nothing')
+
+  const enabled = await tableSnapshot(database, 'workspace_id')
+  await teamScript(database, 'backfill.sql')
+  await teamScript(database, 'backfill.sql')
+  for (const entry of enabled.filter(item => item.table !== 'property_history'))
+    assert.deepEqual((await database.prepare(entry.query).all()).results, entry.rows, `back-fill changes only workspace_id: ${entry.query}`)
+  const history = enabled.find(item => item.table === 'property_history')!
+  const afterHistory = (await database.prepare(history.query).all<{ actor_id: string; action: string; property_id: string }>()).results
+  assert.deepEqual(afterHistory.slice(0, history.rows.length), history.rows)
+  assert.deepEqual(afterHistory.slice(history.rows.length).map(entry => [entry.property_id, entry.actor_id, entry.action]),
+    [['property-0', 'system:workspace', 'workspace_shared'], ['property-1', 'system:workspace', 'workspace_shared']], 'one attributed row per shared property, idempotent')
+  assert.deepEqual((await database.prepare('SELECT id,workspace_id AS workspace FROM properties ORDER BY id').all()).results,
+    [{ id: 'property-0', workspace: 'reops-team' }, { id: 'property-1', workspace: 'reops-team' }, { id: 'property-2', workspace: null }],
+    'owners who never signed in stay private')
+
+  const document = (id: string, uploader: string) => database.prepare(`INSERT INTO property_documents(id,property_id,owner_id,uploaded_by,storage_scope,r2_key,filename,size,sha256,verified_address,created_at,verified_at)
+    VALUES(?,'property-0',?,?,'fixture-scope',?,'contract.pdf',10,?,'0 fixture',?,?)`).bind(id, memberA, uploader, `property-0/${id}.pdf`, 'c'.repeat(64), now, now)
+  await assert.rejects(document('outsider-doc', absent).run(), /uploader must own the property or belong to its workspace/)
+  await document('member-doc', memberB).run()
+  assert.equal(await database.prepare("SELECT actor_id FROM property_history WHERE action='contract_verified' AND after_data LIKE '%member-doc%'").first('actor_id'), memberB)
+  await assert.rejects(database.prepare("UPDATE properties SET workspace_id='elsewhere' WHERE id='property-0'").run(), /cannot move between workspaces/)
+
+  const deliver = async (id: string) => {
+    await database.prepare("INSERT INTO reminders(id,property_id,owner_id,title,due_at,time_zone,created_by,updated_by) VALUES(?,'property-0',?,'Team task',?,'UTC',?,?)")
+      .bind(id, memberB, due, memberB, memberB).run()
+    await database.prepare("UPDATE reminders SET state='delivered' WHERE id=?").bind(id).run()
+    return database.prepare('SELECT owner_id FROM notifications WHERE reminder_id=?').bind(id).first('owner_id')
+  }
+  assert.equal(await deliver('team-task'), memberB, 'a current member receives their own task notification')
+  await teamScript(database, 'rollback.sql')
+  assert.equal(await database.prepare("SELECT active FROM workspaces WHERE id='reops-team'").first('active'), 0)
+  assert.equal(await deliver('after-rollback'), null, 'deactivation stops roster-based delivery')
+  await assert.rejects(document('after-rollback-doc', memberB).run(), /uploader must own the property/)
+  assert.equal(await database.prepare("SELECT workspace_id FROM properties WHERE id='property-0'").first('workspace_id'), 'reops-team', 'rollback deletes nothing')
+  assert.deepEqual((await database.prepare('PRAGMA foreign_key_check').all()).results, [])
 })

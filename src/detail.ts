@@ -305,7 +305,7 @@ export async function openProperty(id: string, context: DetailContext): Promise<
     for (const reminder of detail.reminders) {
       const card = el('article', 'reminder')
       card.append(el('strong', '', reminder.title), el('p', 'muted', `${dateText(reminder.dueAt, reminder.timeZone)} · ${reminder.timeZone}`), el('span', `badge ${reminder.state}`, reminder.state))
-      card.append(el('p', 'muted preserve-lines', reminder.createdBy === context.userId() ? 'Notification recipient: your account' : `Notification recipient: ${reminder.createdBy}`))
+      card.append(el('p', 'muted preserve-lines', reminder.createdBy === context.userId() ? 'Notification recipient: your account' : `Notification recipient: ${reminder.createdByName ?? reminder.createdBy}`))
       if (reminder.error) card.append(el('p', 'error-text', reminder.error))
       const actions = el('div', 'button-row')
       actions.append(button('Edit', () => editReminder(id, reminder, refresh), 'text-button'))
@@ -330,10 +330,13 @@ export async function openProperty(id: string, context: DetailContext): Promise<
       item.append(summary, el('pre', 'history-values', JSON.stringify({ before: activity.before, after: activity.after }, null, 2)))
       history.append(item)
     }
+    const team = detail.access?.team === true
     const collaboration = p.creatorId === context.userId()
       ? sharingSection(id, refresh)
-      : section('Shared access', 'Access was granted to your stable user ID. Only the property owner can manage collaborators. Viewer accounts can read; editor accounts can save changes. The server checks every action.')
-    const contacts = section('Contacts', 'Private to your account, including on shared properties.')
+      : team
+        ? section('Team access', 'This property belongs to your team workspace. Team members can view and edit it, and every change is signed with the editor’s identity. Only the creator can manage individual access grants.')
+        : section('Shared access', 'Access was granted to your stable user ID. Only the property owner can manage collaborators. Viewer accounts can read; editor accounts can save changes. The server checks every action.')
+    const contacts = section('Contacts', team ? 'Shared with your team on this team property. Your contact book stays personal.' : 'Private to your account, including on shared properties.')
     for (const contact of detail.contacts ?? []) {
       const item = el('article', 'contact-match')
       item.append(el('h3', '', contact.name || 'Unnamed Contact'), el('p', 'muted', contact.relationship))

@@ -1,6 +1,7 @@
-import type { AIRule, Bin, Dashboard, Detail, Layer, LayerFeature, Note, Property, Reminder, User } from '../shared/types'
+import type { AIRule, Bin, Dashboard, Detail, Layer, LayerFeature, Note, Property, PropertyAccess, Reminder, User } from '../shared/types'
 import { propertyLabel } from '../shared/property'
 import { isPipelineStage, isTaskType } from '../shared/pipeline'
+import { canEdit, canView, workspaceId, workspaceRoster } from './access'
 import { authenticate, protectOrigin } from './auth'
 import { addressSelection, backfillAddresses, geocodeAddress, savedAddress, searchAddress } from './address'
 import { propertyArea, recordArea, subjectActivity } from './area'
@@ -37,10 +38,11 @@ interface PropertyRow { id: string; owner_id: string; version: number; data: str
 interface ReminderRow {
   id: string; property_id: string; title: string; due_at: string; time_zone: string
   state: Reminder['state']; error: string | null; created_by: string
-  task_type: Reminder['taskType']; task_notes: string
+  task_type: Reminder['taskType']; task_notes: string; created_by_name?: string | null
 }
 const propertyModel = (row: PropertyRow): Property => ({ ...JSON.parse(row.data), stage: row.stage })
-const reminderModel = (r: ReminderRow): Reminder => ({ id: r.id, propertyId: r.property_id, title: r.title, dueAt: r.due_at, timeZone: r.time_zone, state: r.state, error: r.error, createdBy: r.created_by, taskType: r.task_type, notes: r.task_notes })
+const reminderModel = (r: ReminderRow): Reminder => ({ id: r.id, propertyId: r.property_id, title: r.title, dueAt: r.due_at, timeZone: r.time_zone, state: r.state, error: r.error, createdBy: r.created_by, taskType: r.task_type, notes: r.task_notes,
+  ...(r.created_by_name ? { createdByName: r.created_by_name } : {}) })
 const propertyLayer: Layer = { id: 'properties', name: 'Properties', color: '#80ffea', source: 'properties', latitudeField: 'latitude', longitudeField: 'longitude', labelField: 'displayAddress', filterableAttributes: ['stage', 'binId', 'tags', 'verificationStatus'] }
 const response = (body: unknown, status = 200) => Response.json(body, { status })
 async function body(request: Request) {
@@ -62,12 +64,17 @@ async function body(request: Request) {
     throw new HttpError(400, 'Invalid JSON')
   }
 }
-async function accessibleProperty(env: Env, user: User, id: string, edit = false) {
-  const row = await env.DB.prepare("SELECT p.id,p.owner_id,p.version,p.data,p.stage,m.role FROM properties p LEFT JOIN property_members m ON m.property_id=p.id AND m.user_id=? WHERE p.id=? AND (p.owner_id=? OR m.user_id IS NOT NULL)")
-    .bind(user.id, id, user.id).first<PropertyRow & { role: 'viewer' | 'editor' | null }>()
+async function accessibleProperty(env: Env, user: User, id: string, edit = false): Promise<{ property: Property; access: PropertyAccess }> {
+  const workspace = workspaceId(user)
+  const row = await env.DB.prepare(`SELECT p.id,p.owner_id,p.version,p.data,p.stage,p.workspace_id,m.role FROM properties p
+    LEFT JOIN property_members m ON m.property_id=p.id AND m.user_id=?
+    WHERE p.id=? AND (p.owner_id=? OR m.user_id IS NOT NULL OR (p.workspace_id IS NOT NULL AND p.workspace_id=?))`)
+    .bind(user.id, id, user.id, workspace).first<PropertyRow & { workspace_id: string | null; role: 'viewer' | 'editor' | null }>()
   assert(row, 'Property not found', 404)
-  assert(!edit || row.owner_id === user.id || row.role === 'editor', 'This property is read-only for your account', 403)
-  return propertyModel(row)
+  const owner = row.owner_id === user.id, team = row.workspace_id !== null && row.workspace_id === workspace
+  const access: PropertyAccess = { edit: owner || row.role === 'editor' || team, contracts: owner || team, team }
+  assert(!edit || access.edit, 'This property is read-only for your account', 403)
+  return { property: propertyModel(row), access }
 }
 async function ownedBin(env: Env, user: User, id: unknown, ownerId = user.id) {
   const binId = text(id, 'binId', 300)
@@ -78,20 +85,20 @@ async function listLayers(env: Env, user: User): Promise<Layer[]> {
   const rows = await env.DB.prepare('SELECT id,name,color,source,latitude_field AS latitudeField,longitude_field AS longitudeField,label_field AS labelField,filterable_attributes AS attrs FROM layers WHERE owner_id=? ORDER BY name').bind(user.id).all<Layer & { attrs: string }>()
   return [propertyLayer, ...rows.results.map(({ attrs, ...l }) => ({ ...l, filterableAttributes: JSON.parse(attrs) }))]
 }
-async function detail(env: Env, user: User, property: Property): Promise<Detail> {
+async function detail(env: Env, user: User, property: Property, access: PropertyAccess): Promise<Detail> {
   const id = property.id
   const [notes, history, reminders, jobs, aiRule, enrichment, contacts, contracts, contractVerified] = await Promise.all([
     env.DB.prepare('SELECT id,body,actor_id AS actorId,actor_name AS actorName,actor_stamp AS actorStamp,created_at AS createdAt FROM notes WHERE property_id=? ORDER BY created_at,id').bind(id).all<Note>(),
     env.DB.prepare('SELECT id,actor_id AS actorId,actor_name AS actorName,actor_stamp AS actorStamp,action,created_at AS createdAt,before_data,after_data FROM property_history WHERE property_id=? ORDER BY created_at,id').bind(id).all<{ id: string; actorId: string; actorName: string; actorStamp: string; action: string; createdAt: string; before_data: string | null; after_data: string }>(),
-    env.DB.prepare('SELECT * FROM reminders WHERE property_id=? ORDER BY due_at').bind(id).all<ReminderRow>(),
+    env.DB.prepare('SELECT r.*,u.name AS created_by_name FROM reminders r LEFT JOIN users u ON u.id=r.created_by WHERE r.property_id=? ORDER BY r.due_at').bind(id).all<ReminderRow>(),
     env.DB.prepare('SELECT * FROM ai_jobs WHERE property_id=? ORDER BY created_at DESC').bind(id).all<JobRow>(),
     env.DB.prepare('SELECT rule_json FROM ai_rules WHERE property_id=?').bind(id).first<{ rule_json: string }>(),
     propertyEnrichment(env, property),
-    propertyContacts(env.DB, user.id, property.id),
-    listContracts(env, property, user),
+    propertyContacts(env.DB, user.id, property.id, workspaceId(user)),
+    listContracts(env, property, user, access.contracts),
     verifiedContract(env, property),
   ])
-  return { property, notes: notes.results, history: history.results.map(({ before_data, after_data, ...h }) => ({ ...h, before: before_data ? JSON.parse(before_data) : null, after: JSON.parse(after_data) })),
+  return { property, access, notes: notes.results, history: history.results.map(({ before_data, after_data, ...h }) => ({ ...h, before: before_data ? JSON.parse(before_data) : null, after: JSON.parse(after_data) })),
     reminders: reminders.results.map(reminderModel), aiJobs: jobs.results.map(jobModel), aiRule: aiRule ? JSON.parse(aiRule.rule_json) : null,
     enrichmentSources: enrichmentSources(env), ...enrichment, contacts, contracts, contractVerified }
 }
@@ -122,18 +129,18 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (resource === 'me' && parts.length === 1 && method === 'GET') return response(user)
   if (resource === 'map' && id === 'config' && parts.length === 2 && method === 'GET') return response(tileConfig(env))
   if (resource === 'dashboard' && parts.length === 1 && method === 'GET') {
-    const now = new Date().toISOString()
+    const now = new Date().toISOString(), view = canView(user)
+    // A task counts only while its creator can still reach the property; workspace tasks are visible to the whole team.
     const [reminders, working] = await Promise.all([
-      env.DB.prepare(`SELECT r.* FROM reminders r JOIN properties p ON p.id=r.property_id
-        WHERE r.state='scheduled' AND r.due_at>?
-        AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?))
-        AND (p.owner_id=r.created_by OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=r.created_by))
-        ORDER BY r.due_at,r.id`).bind(now, user.id, user.id).all<ReminderRow>(),
-      env.DB.prepare(`SELECT p.id FROM properties p WHERE p.stage='Working'
-        AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?))`).bind(user.id, user.id).all<{ id: string }>(),
+      env.DB.prepare(`SELECT r.*,u.name AS created_by_name,(p.workspace_id IS NOT NULL AND p.workspace_id=?) AS team
+        FROM reminders r JOIN properties p ON p.id=r.property_id LEFT JOIN users u ON u.id=r.created_by
+        WHERE r.state='scheduled' AND r.due_at>? AND ${view.sql}
+        AND (p.owner_id=r.created_by OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=r.created_by) OR ${workspaceRoster('p', 'r.created_by')})
+        ORDER BY r.due_at,r.id`).bind(workspaceId(user), now, ...view.params).all<ReminderRow & { team: number }>(),
+      env.DB.prepare(`SELECT p.id FROM properties p WHERE p.stage='Working' AND ${view.sql}`).bind(...view.params).all<{ id: string }>(),
     ])
     const tasks = reminders.results.map(reminderModel), scheduled = new Set(tasks.map(task => task.propertyId))
-    return response({ tasks, upcoming: tasks.filter(task => task.createdBy === user.id),
+    return response({ tasks, upcoming: tasks.filter((task, index) => task.createdBy === user.id || reminders.results[index].team === 1),
       needsTaskPropertyIds: working.results.filter(property => !scheduled.has(property.id)).map(property => property.id),
       contractsAvailable: Boolean(env.CONTRACTS), streetViewKey: env.GOOGLE_MAPS_EMBED_KEY || null } satisfies Dashboard)
   }
@@ -178,7 +185,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
   }
   if (resource === 'properties') {
-    if (!id && method === 'GET') return response((await env.DB.prepare('SELECT p.id,p.owner_id,p.version,p.data,p.stage FROM properties p WHERE p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?) ORDER BY p.created_at DESC,p.id').bind(user.id, user.id).all<PropertyRow>()).results.map(propertyModel))
+    if (!id && method === 'GET') {
+      const view = canView(user)
+      return response((await env.DB.prepare(`SELECT p.id,p.owner_id,p.version,p.data,p.stage FROM properties p WHERE ${view.sql} ORDER BY p.created_at DESC,p.id`).bind(...view.params).all<PropertyRow>()).results.map(propertyModel))
+    }
     if (!id && method === 'POST') {
       const b = await body(request); keys(b, ['name', 'enteredAddress', 'binId', 'tags', 'attributes', 'addressToken', 'unlocatedDraft', 'allowDuplicate', 'idempotencyKey', 'contacts'])
       assert(b.unlocatedDraft === undefined || b.unlocatedDraft === true, 'unlocatedDraft must be true when provided')
@@ -196,8 +206,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       assert(b.unlocatedDraft === true || selected.verificationStatus === 'verified',
         `${selected.verificationMessage ?? 'A selected Census match is required'}. Select a match or explicitly create an unlocated draft.`, 422)
       if (!b.allowDuplicate && enteredAddress.trim()) {
-        const duplicate = await env.DB.prepare("SELECT p.id FROM properties p WHERE (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?)) AND (UPPER(TRIM(json_extract(p.data,'$.enteredAddress')))=UPPER(TRIM(?)) OR (? IS NOT NULL AND UPPER(TRIM(json_extract(p.data,'$.normalizedAddress')))=UPPER(TRIM(?)))) LIMIT 1")
-          .bind(user.id, user.id, enteredAddress, selected.normalizedAddress, selected.normalizedAddress).first<{ id: string }>()
+        const view = canView(user)
+        const duplicate = await env.DB.prepare(`SELECT p.id FROM properties p WHERE ${view.sql} AND (UPPER(TRIM(json_extract(p.data,'$.enteredAddress')))=UPPER(TRIM(?)) OR (? IS NOT NULL AND UPPER(TRIM(json_extract(p.data,'$.normalizedAddress')))=UPPER(TRIM(?)))) LIMIT 1`)
+          .bind(...view.params, enteredAddress, selected.normalizedAddress, selected.normalizedAddress).first<{ id: string }>()
         if (duplicate && key) {
           const previous = await creationByKey(env, user, key, hash!)
           if (previous) return response(previous)
@@ -208,8 +219,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       const p: Property = { id: crypto.randomUUID(), stage: 'Working', ...(b.name === undefined ? {} : { name: text(b.name, 'legacy name') }), enteredAddress, ...selected, binId: await ownedBin(env, user, b.binId),
         tags: strings(b.tags ?? [], 'tags'), attributes: attributes(b.attributes ?? {}), creatorId: user.id, creatorStamp: user.stamp, creatorName: user.name,
         createdAt: now, updatedBy: user.id, updatedAt: now, version: 1 }
-      const inserts = [env.DB.prepare('INSERT INTO properties(id,owner_id,bin_id,creator_id,created_at,updated_by,updated_at,version,data,create_key,create_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(p.id, user.id, p.binId, user.id, now, user.id, now, 1, JSON.stringify(p), key, hash)]
+      // New records join the creator's trusted Access workspace; without one they stay private to the creator.
+      const inserts = [env.DB.prepare('INSERT INTO properties(id,owner_id,bin_id,creator_id,created_at,updated_by,updated_at,version,data,create_key,create_hash,workspace_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(p.id, user.id, p.binId, user.id, now, user.id, now, 1, JSON.stringify(p), key, hash, workspaceId(user))]
       inserts.push(...await contactInsertStatements(env.DB, user.id, p.id, validateContacts(b.contacts)))
       const job = jobInsert(env, p, user.id, `creation:${p.id}:philadelphia_opa`)
       if (job) inserts.push(job)
@@ -225,12 +237,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
     if (id) {
       const areaSearch = sub === 'area' && parts.length === 3 && method === 'POST'
-      const p = await accessibleProperty(env, user, id, !areaSearch && !['GET', 'HEAD'].includes(method))
+      const { property: p, access } = await accessibleProperty(env, user, id, !areaSearch && !['GET', 'HEAD'].includes(method))
       if (sub === 'contracts') {
-        assert(p.creatorId === user.id, 'Only the property owner can access contracts.', 403)
-        if (parts.length === 3 && method === 'POST') return response(await uploadContract(request, env, p, user), 201)
-        if (parts.length === 3 && method === 'GET') return response(await listContracts(env, p, user))
-        if (parts.length === 4 && method === 'GET') return downloadContract(env, p, user, subId)
+        assert(access.contracts, 'Only the property owner or its team can access contracts.', 403)
+        if (parts.length === 3 && method === 'POST') return response(await uploadContract(request, env, p, user, access.contracts), 201)
+        if (parts.length === 3 && method === 'GET') return response(await listContracts(env, p, user, access.contracts))
+        if (parts.length === 4 && method === 'GET') return downloadContract(env, p, user, subId, access.contracts)
       }
       if (areaSearch) {
         const area = await propertyArea(p, url.searchParams.get('county'), env)
@@ -262,7 +274,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
           return response({ removed: true })
         }
       }
-      if (!sub && method === 'GET') return response(await detail(env, user, p))
+      if (!sub && method === 'GET') return response(await detail(env, user, p, access))
       if (!sub && method === 'PATCH') {
         const b = await body(request); keys(b, ['version', 'name', 'enteredAddress', 'binId', 'stage', 'tags', 'attributes', 'addressToken'])
         assert(Object.keys(b).some(key => key !== 'version'), 'Include at least one changed field')
@@ -286,11 +298,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         if (next.stage === 'Contracted') assert(await verifiedContract(env, next), 'Upload a verified PDF contract containing this property’s current address before moving to Contracted.', 422)
         const contractKey = next.stage === 'Contracted' ? contractAddressKey(next) : ''
         next.version++; next.updatedBy = user.id; next.updatedAt = new Date().toISOString()
+        const edit = canEdit(user, 'properties')
         const statement = env.DB.prepare(`UPDATE properties SET bin_id=?,stage=?,updated_by=?,updated_at=?,version=?,data=?
-          WHERE id=? AND owner_id=? AND version=? AND (owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=properties.id AND m.user_id=? AND m.role='editor'))
+          WHERE id=? AND owner_id=? AND version=? AND ${edit.sql}
           AND (?!='Contracted' OR EXISTS(SELECT 1 FROM property_documents d WHERE d.property_id=properties.id AND d.owner_id=properties.owner_id AND d.storage_scope=? AND d.verified_address=?))
           RETURNING id,owner_id,version,data,stage`)
-          .bind(next.binId, next.stage, user.id, next.updatedAt, next.version, JSON.stringify(next), id, p.creatorId, b.version, user.id, user.id, next.stage, contractStorageScope(env), contractKey)
+          .bind(next.binId, next.stage, user.id, next.updatedAt, next.version, JSON.stringify(next), id, p.creatorId, b.version, ...edit.params, next.stage, contractStorageScope(env), contractKey)
         const job = next.normalizedAddress !== p.normalizedAddress ? jobInsert(env, next, user.id, `address:${id}:${next.version}`, { afterUpdate: true }) : null
         const updated = job
           ? (await env.DB.batch([statement, job]))[0].results[0] as PropertyRow | undefined
@@ -300,9 +313,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       }
       if (sub === 'notes' && !subId && method === 'POST') {
         const b = await body(request); keys(b, ['body'])
-        const noteId = crypto.randomUUID()
-        const note = await env.DB.prepare("INSERT INTO notes(id,property_id,body,actor_id,actor_name,actor_stamp) SELECT ?,p.id,?,?,?,? FROM properties p WHERE p.id=? AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor')) RETURNING id,body,actor_id AS actorId,actor_name AS actorName,actor_stamp AS actorStamp,created_at AS createdAt")
-          .bind(noteId, text(b.body, 'note body', 10000), user.id, user.name, user.stamp, id, user.id, user.id).first()
+        const noteId = crypto.randomUUID(), edit = canEdit(user)
+        const note = await env.DB.prepare(`INSERT INTO notes(id,property_id,body,actor_id,actor_name,actor_stamp) SELECT ?,p.id,?,?,?,? FROM properties p WHERE p.id=? AND ${edit.sql} RETURNING id,body,actor_id AS actorId,actor_name AS actorName,actor_stamp AS actorStamp,created_at AS createdAt`)
+          .bind(noteId, text(b.body, 'note body', 10000), user.id, user.name, user.stamp, id, ...edit.params).first()
         assert(note, 'Property access changed; reload', 403)
         return response(note, 201)
       }
@@ -313,9 +326,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
           assert(isTaskType(type), 'Choose a supported follow-up task type.')
           const instant = dueAt(b.dueAt)
           if (b.taskType !== undefined) assert(Date.parse(instant) > Date.now(), 'Schedule the follow-up for a future date and time.')
-          const reminderId = crypto.randomUUID()
-          const reminder = await env.DB.prepare("INSERT INTO reminders(id,property_id,owner_id,title,due_at,time_zone,created_by,updated_by,task_type,task_notes) SELECT ?,p.id,?,?,?,?,?,?,?,? FROM properties p WHERE p.id=? AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor')) RETURNING *")
-            .bind(reminderId, user.id, text(b.title ?? type, 'reminder title', 500), instant, timeZone(b.timeZone), user.id, user.id, type, text(b.notes ?? '', 'task notes', 2000, true), id, user.id, user.id).first<ReminderRow>()
+          const reminderId = crypto.randomUUID(), edit = canEdit(user)
+          const reminder = await env.DB.prepare(`INSERT INTO reminders(id,property_id,owner_id,title,due_at,time_zone,created_by,updated_by,task_type,task_notes) SELECT ?,p.id,?,?,?,?,?,?,?,? FROM properties p WHERE p.id=? AND ${edit.sql} RETURNING *`)
+            .bind(reminderId, user.id, text(b.title ?? type, 'reminder title', 500), instant, timeZone(b.timeZone), user.id, user.id, type, text(b.notes ?? '', 'task notes', 2000, true), id, ...edit.params).first<ReminderRow>()
           assert(reminder, 'Property access changed; reload', 403)
           return response(reminderModel(reminder), 201)
         }
@@ -340,26 +353,27 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
             values.push(b.state)
           }
           assignments.push('updated_by=?')
-          values.push(user.id, subId, id, user.id, user.id)
+          const edit = canEdit(user)
+          values.push(user.id, subId, id, ...edit.params)
           const stateGuard = b.state === undefined ? '' : ' AND state=?'
           const deliveryGuard = b.state === 'scheduled' ? " AND state!='delivered' AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.reminder_id=reminders.id)" : ''
           if (b.state !== undefined) values.push(old.state)
-          const updated = await env.DB.prepare(`UPDATE reminders SET ${assignments.join(',')} WHERE id=? AND property_id=? AND EXISTS(SELECT 1 FROM properties p WHERE p.id=reminders.property_id AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor')))${stateGuard}${deliveryGuard} RETURNING *`)
+          const updated = await env.DB.prepare(`UPDATE reminders SET ${assignments.join(',')} WHERE id=? AND property_id=? AND EXISTS(SELECT 1 FROM properties p WHERE p.id=reminders.property_id AND ${edit.sql})${stateGuard}${deliveryGuard} RETURNING *`)
             .bind(...values).first<ReminderRow>()
           assert(updated, b.state === undefined ? 'Property access changed; reload' : 'Reminder state changed. Reload before saving.', b.state === undefined ? 403 : 409)
           return response(reminderModel(updated))
         }
       }
       if (sub === 'ai-rule' && !subId && method === 'PUT') {
-        const r = rule(await body(request))
-        const saved = await env.DB.prepare("INSERT INTO ai_rules(property_id,owner_id,rule_json,updated_by) SELECT p.id,p.owner_id,?,? FROM properties p WHERE p.id=? AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor')) ON CONFLICT(property_id) DO UPDATE SET rule_json=excluded.rule_json,updated_by=excluded.updated_by RETURNING property_id")
-          .bind(JSON.stringify(r), user.id, id, user.id, user.id).first()
+        const r = rule(await body(request)), edit = canEdit(user)
+        const saved = await env.DB.prepare(`INSERT INTO ai_rules(property_id,owner_id,rule_json,updated_by) SELECT p.id,p.owner_id,?,? FROM properties p WHERE p.id=? AND ${edit.sql} ON CONFLICT(property_id) DO UPDATE SET rule_json=excluded.rule_json,updated_by=excluded.updated_by RETURNING property_id`)
+          .bind(JSON.stringify(r), user.id, id, ...edit.params).first()
         assert(saved, 'Property access changed; reload', 403)
         return response(r)
       }
       if (sub === 'ai' && !subId && method === 'POST') {
         const b = await body(request); keys(b, ['fields', 'idempotencyKey'])
-        const job = await enqueueManual(env, user.id, p, aiFields(b.fields), text(b.idempotencyKey, 'idempotencyKey', 100))
+        const job = await enqueueManual(env, user.id, p, aiFields(b.fields), text(b.idempotencyKey, 'idempotencyKey', 100), workspaceId(user))
         ctx.waitUntil(processJobs(env))
         return response(job, 202)
       }
@@ -369,7 +383,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         const old = await env.DB.prepare('SELECT * FROM ai_jobs WHERE id=? AND property_id=?').bind(subId, id).first<JobRow>()
         assert(old, 'AI job not found', 404)
         assert(old.state === 'failed' && old.attempts < 3, 'Only failed jobs with remaining attempts can be retried', 409)
-        const updated = await env.DB.prepare("UPDATE ai_jobs SET state='pending',error=NULL,next_attempt_at=NULL,updated_by=? WHERE id=? AND property_id=? AND state='failed' AND attempts<3 AND EXISTS(SELECT 1 FROM properties p WHERE p.id=ai_jobs.property_id AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor'))) RETURNING *").bind(user.id, subId, id, user.id, user.id).first<JobRow>()
+        const edit = canEdit(user)
+        const updated = await env.DB.prepare(`UPDATE ai_jobs SET state='pending',error=NULL,next_attempt_at=NULL,updated_by=? WHERE id=? AND property_id=? AND state='failed' AND attempts<3 AND EXISTS(SELECT 1 FROM properties p WHERE p.id=ai_jobs.property_id AND ${edit.sql}) RETURNING *`).bind(user.id, subId, id, ...edit.params).first<JobRow>()
         assert(updated, 'Job changed; reload', 409)
         ctx.waitUntil(processJobs(env))
         return response(jobModel(updated), 202)
@@ -391,8 +406,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       const v = savedView(await body(request)), available = await listLayers(env, user)
       assert(v.layers.every(id => available.some(l => l.id === id)), 'Unknown view layer')
       if (v.filters.binId) {
-        const visible = await env.DB.prepare('SELECT b.id FROM bins b WHERE b.id=? AND (b.owner_id=? OR EXISTS(SELECT 1 FROM properties p JOIN property_members m ON m.property_id=p.id WHERE p.owner_id=b.owner_id AND m.user_id=?))')
-          .bind(v.filters.binId, user.id, user.id).first()
+        const view = canView(user)
+        const visible = await env.DB.prepare(`SELECT b.id FROM bins b WHERE b.id=? AND (b.owner_id=? OR EXISTS(SELECT 1 FROM properties p WHERE p.owner_id=b.owner_id AND ${view.sql}))`)
+          .bind(v.filters.binId, user.id, ...view.params).first()
         assert(visible, 'Bin not found', 404)
       }
       await env.DB.prepare('INSERT INTO preferences(owner_id,view_json) VALUES(?,?) ON CONFLICT(owner_id) DO UPDATE SET view_json=excluded.view_json').bind(user.id, JSON.stringify(v)).run()
@@ -433,7 +449,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
     if (id && sub === 'features' && parts.length === 3 && method === 'GET') {
       if (id === 'properties') {
-        const props = (await env.DB.prepare('SELECT p.id,p.owner_id,p.version,p.data,p.stage FROM properties p WHERE p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?)').bind(user.id, user.id).all<PropertyRow>()).results.map(propertyModel)
+        const view = canView(user)
+        const props = (await env.DB.prepare(`SELECT p.id,p.owner_id,p.version,p.data,p.stage FROM properties p WHERE ${view.sql}`).bind(...view.params).all<PropertyRow>()).results.map(propertyModel)
         return response(props.filter(p => p.verificationStatus === 'verified' && p.latitude !== null && p.longitude !== null &&
           Number.isFinite(p.latitude) && Number.isFinite(p.longitude) && Math.abs(p.latitude) <= 90 && Math.abs(p.longitude) <= 180).map(p => ({
           id: p.id, propertyId: p.id, label: propertyLabel(p), latitude: p.latitude!, longitude: p.longitude!,
@@ -447,10 +464,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
   }
   if (resource === 'notifications' && !sub) {
-    if (!id && method === 'GET') return response((await env.DB.prepare('SELECT n.id,n.property_id AS propertyId,n.title,n.created_at AS createdAt,n.read_at AS readAt FROM notifications n WHERE n.owner_id=? AND EXISTS(SELECT 1 FROM properties p WHERE p.id=n.property_id AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?))) ORDER BY n.created_at DESC,n.id').bind(user.id, user.id, user.id).all()).results)
+    // Delivery and read state stay personal; the property check now also admits the recipient's workspace.
+    const view = canView(user)
+    if (!id && method === 'GET') return response((await env.DB.prepare(`SELECT n.id,n.property_id AS propertyId,n.title,n.created_at AS createdAt,n.read_at AS readAt FROM notifications n WHERE n.owner_id=? AND EXISTS(SELECT 1 FROM properties p WHERE p.id=n.property_id AND ${view.sql}) ORDER BY n.created_at DESC,n.id`).bind(user.id, ...view.params).all()).results)
     if (id && method === 'PATCH') {
       const b = await body(request); keys(b, ['read']); assert(b.read === true, 'read must be true')
-      const notification = await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=? AND owner_id=? AND EXISTS(SELECT 1 FROM properties p WHERE p.id=notifications.property_id AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=?))) RETURNING id,property_id AS propertyId,title,created_at AS createdAt,read_at AS readAt").bind(id, user.id, user.id, user.id).first()
+      const notification = await env.DB.prepare(`UPDATE notifications SET read_at=COALESCE(read_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=? AND owner_id=? AND EXISTS(SELECT 1 FROM properties p WHERE p.id=notifications.property_id AND ${view.sql}) RETURNING id,property_id AS propertyId,title,created_at AS createdAt,read_at AS readAt`).bind(id, user.id, ...view.params).first()
       assert(notification, 'Notification not found', 404)
       return response(notification)
     }

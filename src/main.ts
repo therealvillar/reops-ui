@@ -58,7 +58,9 @@ function openProfile(): void {
   const modal = dialog('Account', 'Share your stable ID only with a property owner you want to collaborate with.')
   const identity = input('userId', user.id); identity.readOnly = true
   const name = el('h3'); name.textContent = user.name
-  modal.body.append(name, label('Stable User ID', identity, 'This exact, case-sensitive ID is registered when you sign in. Owners can grant viewer or editor access to individual properties.'),
+  modal.body.append(name)
+  if (user.workspace) modal.body.append(el('p', 'muted', `Team workspace: ${user.workspace.name}. Team members view and edit the same properties; each change is still signed with your own identity.`))
+  modal.body.append(label('Stable User ID', identity, 'This exact, case-sensitive ID is registered when you sign in. Owners can grant viewer or editor access to individual properties.'),
     button('Copy User ID', async () => {
       try { await navigator.clipboard.writeText(user.id); announce('Stable user ID copied.'); feedback.textContent = 'Copied to clipboard.' }
       catch { identity.focus(); identity.select(); feedback.textContent = 'Clipboard unavailable. The ID is selected; press Ctrl+C or Command+C to copy.' }
@@ -299,7 +301,7 @@ function refreshOptions(): void {
 function renderContent(): void {
   if (!metrics) return
   const filtered = filterProperties(properties, view)
-  replacePreservingView(metrics, dashboardOverview(properties, dashboard, open))
+  replacePreservingView(metrics, dashboardOverview(properties, dashboard, open, user.id))
   refreshKanbanTasks(content, dashboard)
   resultLabel.textContent = `${filtered.length} of ${properties.length} properties${mode === 'map' ? ` · ${filtered.filter(p => !isMappable(p)).length} unlocated drafts hidden from map` : ''}`
   for (const tab of viewTabs.querySelectorAll<HTMLButtonElement>('button')) {
@@ -571,7 +573,7 @@ async function pollNotifications(): Promise<void> {
     const previousUnread = notifications.filter(n => !n.readAt).length
     const [nextNotifications, nextDashboard] = await Promise.all([api<Notification[]>('/notifications'), api<Dashboard>('/dashboard')])
     notifications = nextNotifications; dashboard = nextDashboard
-    replacePreservingView(metrics, dashboardOverview(properties, dashboard, open))
+    replacePreservingView(metrics, dashboardOverview(properties, dashboard, open, user.id))
     refreshKanbanTasks(content, dashboard)
     const unread = notifications.filter(n => !n.readAt).length
     notificationError = ''

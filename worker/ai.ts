@@ -1,5 +1,6 @@
 import type { AIJob, Property } from '../shared/types'
 import type { Env } from './index'
+import { workspaceRoster } from './access'
 import { assert, HttpError } from './validation'
 
 export interface JobRow {
@@ -41,11 +42,11 @@ async function boundedProviderText(response: Response): Promise<string> {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
   return new TextDecoder().decode(bytes)
 }
-export async function enqueueManual(env: Env, ownerId: string, property: Property, fields: string[], idempotencyKey: string): Promise<AIJob> {
+export async function enqueueManual(env: Env, ownerId: string, property: Property, fields: string[], idempotencyKey: string, workspaceId: string | null = null): Promise<AIJob> {
   requireAI(env)
   const eventKey = `manual:${ownerId}:${property.id}:${idempotencyKey}`
-  await env.DB.prepare("INSERT OR IGNORE INTO ai_jobs(id,property_id,owner_id,fields,payload,trigger,event_key,requested_by,updated_by) SELECT ?,p.id,?,?,?,?,?,?,? FROM properties p WHERE p.id=? AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor'))")
-    .bind(crypto.randomUUID(), ownerId, JSON.stringify(fields), JSON.stringify(property), 'manual', eventKey, ownerId, ownerId, property.id, ownerId, ownerId).run()
+  await env.DB.prepare("INSERT OR IGNORE INTO ai_jobs(id,property_id,owner_id,fields,payload,trigger,event_key,requested_by,updated_by) SELECT ?,p.id,?,?,?,?,?,?,? FROM properties p WHERE p.id=? AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor') OR (p.workspace_id IS NOT NULL AND p.workspace_id=?))")
+    .bind(crypto.randomUUID(), ownerId, JSON.stringify(fields), JSON.stringify(property), 'manual', eventKey, ownerId, ownerId, property.id, ownerId, ownerId, workspaceId).run()
   const row = await env.DB.prepare('SELECT * FROM ai_jobs WHERE event_key=? AND owner_id=?').bind(eventKey, ownerId).first<JobRow>()
   assert(row, 'Property access changed; reload', 403)
   assert(JSON.stringify(fields) === row.fields, 'Idempotency key already used with different fields', 409)
@@ -68,8 +69,10 @@ export async function processJobs(env: Env): Promise<void> {
       const fields = JSON.parse(claimed.fields) as string[]
       const record = Object.fromEntries(fields.map(field => [field, property[field]]))
       const requester = claimed.requested_by ?? null
-      const consent = await env.DB.prepare("SELECT r.rule_json FROM properties p LEFT JOIN ai_rules r ON r.property_id=p.id WHERE p.id=? AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor')) AND (? IS NULL OR ? IN ('system:scheduler','system:ai-executor') OR p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor'))")
-        .bind(claimed.property_id, claimed.owner_id, claimed.owner_id, requester, requester, requester, requester).first<{ rule_json: string | null }>()
+      const consent = await env.DB.prepare(`SELECT r.rule_json FROM properties p LEFT JOIN ai_rules r ON r.property_id=p.id WHERE p.id=?
+        AND (p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor') OR ${workspaceRoster('p', '?')})
+        AND (? IS NULL OR ? IN ('system:scheduler','system:ai-executor') OR p.owner_id=? OR EXISTS(SELECT 1 FROM property_members m WHERE m.property_id=p.id AND m.user_id=? AND m.role='editor') OR ${workspaceRoster('p', '?')})`)
+        .bind(claimed.property_id, claimed.owner_id, claimed.owner_id, claimed.owner_id, requester, requester, requester, requester, requester).first<{ rule_json: string | null }>()
       assert(consent, 'AI authorization was revoked before execution. No provider data was sent.', 403)
       if (claimed.trigger !== 'manual') {
         const currentRule = consent.rule_json ? JSON.parse(consent.rule_json) as { enabled?: boolean; triggers?: string[]; fields?: string[] } : null

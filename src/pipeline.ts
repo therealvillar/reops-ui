@@ -27,7 +27,7 @@ export function refreshKanbanTasks(board: HTMLElement, data: Dashboard): void {
   }
 }
 
-export function dashboardOverview(properties: Property[], data: Dashboard, open: (id: string) => unknown): HTMLElement {
+export function dashboardOverview(properties: Property[], data: Dashboard, open: (id: string) => unknown, userId?: string): HTMLElement {
   const overview = el('div', 'dashboard-overview')
   const working = properties.filter(property => property.stage === 'Working')
   const needsTask = new Set(data.needsTaskPropertyIds)
@@ -45,6 +45,7 @@ export function dashboardOverview(properties: Property[], data: Dashboard, open:
     const row = button('', () => open(property.id), 'dashboard-row task-row')
     row.dataset.propertyId = property.id
     row.append(el('strong', '', task.taskType), el('span', '', propertyLabel(property)), el('small', 'muted', when(task)))
+    if (userId && task.createdBy !== userId && task.createdByName) row.append(el('small', 'muted', `Scheduled by ${task.createdByName}`))
     upcoming.append(row)
   }
   if (!data.upcoming.length) upcoming.append(el('p', 'muted', 'No upcoming notifications. Schedule a follow-up from a property.'))
@@ -170,7 +171,7 @@ export async function openNextSteps(id: string, context: NextStepsContext, targe
   const render = () => {
     propertyMap?.destroy(); propertyMap = undefined
     modal.body.replaceChildren()
-    const property = detail.property, owner = property.creatorId === context.userId
+    const property = detail.property, owner = detail.access?.contracts ?? property.creatorId === context.userId
     const title = el('h3', 'selected-property-title'); title.textContent = propertyLabel(property); title.tabIndex = -1
     const heading = el('div', 'selected-property-heading')
     heading.append(title, stageBadge(property.stage), button('Map & Street View', () => {
@@ -271,7 +272,7 @@ export async function openNextSteps(id: string, context: NextStepsContext, targe
       detail.contractVerified ? 'A contract matching the current property address is on file.' : 'Upload a text-based PDF containing this property’s street address. Image-only scans, unrelated addresses, and unreadable files are rejected.'))
     if (targetStage === 'Contracted' && detail.contractVerified) section.append(button('Move To Contracted', () => move('Contracted'), 'button primary'))
     if (!owner) {
-      section.append(el('p', 'muted', 'Only the property owner can upload or download private contracts. Ask the owner to upload the verified contract.'))
+      section.append(el('p', 'muted', 'Only the property owner or its team can upload or download private contracts. Ask the owner to upload the verified contract.'))
       return section
     }
     for (const document of detail.contracts) {

@@ -7,6 +7,7 @@ const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>()
 export async function authenticate(request: Request, env: Env): Promise<User> {
   const host = new URL(request.url).hostname
   let id: string, name: string
+  let binding: { issuer: string; audience: string } | null = null
   if (env.DEV_AUTH === 'true' && ['localhost', '127.0.0.1', '[::1]'].includes(host) && !env.ACCESS_TEAM_DOMAIN && !env.ACCESS_AUD) {
     id = 'local-developer'; name = 'Local Developer'
   } else {
@@ -23,13 +24,24 @@ export async function authenticate(request: Request, env: Env): Promise<User> {
       if (typeof payload.sub !== 'string' || !payload.sub || typeof payload.email !== 'string') throw new Error('Invalid identity')
       id = `${issuer}|${payload.sub}`; name = payload.email.slice(0, 200)
     } catch { throw new HttpError(401, 'Invalid or expired Access session') }
+    binding = { issuer, audience: env.ACCESS_AUD }
   }
   const stamp = crypto.randomUUID().slice(0, 8).toUpperCase()
   await env.DB.prepare('INSERT INTO users(id,name,stamp) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name').bind(id, name, stamp).run()
   const user = await env.DB.prepare('SELECT id,name,stamp FROM users WHERE id=?').bind(id).first<User>()
   if (!user) throw new HttpError(500, 'Identity unavailable')
   await env.DB.prepare("INSERT OR IGNORE INTO bins(id,owner_id,name,color,position) VALUES(?,?,'Inbox','#64748b',0)").bind(`inbox:${id}`, id).run()
+  user.workspace = binding ? await workspaceFor(env, user.id, binding.issuer, binding.audience) : null
   return user
+}
+// Team membership comes only from the verified Access issuer and the Worker's configured audience, never from client input or email.
+async function workspaceFor(env: Env, userId: string, issuer: string, audience: string) {
+  const [, found] = await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO workspace_members(workspace_id,user_id)
+      SELECT id,? FROM workspaces WHERE access_issuer=? AND access_aud=? AND active=1`).bind(userId, issuer, audience),
+    env.DB.prepare('SELECT id,name FROM workspaces WHERE access_issuer=? AND access_aud=? AND active=1').bind(issuer, audience),
+  ])
+  return (found.results[0] as { id: string; name: string } | undefined) ?? null
 }
 export function protectOrigin(request: Request, env: Env) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return
